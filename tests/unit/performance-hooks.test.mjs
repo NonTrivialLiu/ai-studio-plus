@@ -190,3 +190,96 @@ test('bubbles.js 屏蔽 model 流式容器、增量处理脏气泡并在正文�
   assert.equal(turn1.hasAttribute('data-aib-ready'), false, '编辑态释放 data-aib-ready');
   assert.equal(turn1.hasAttribute('data-aib-collapsed'), false, '编辑态退出折叠');
 });
+
+test('bubbles.js 忽略首帧 ResizeObserver 与扩展工具条注入，且折叠态重测临时解除裁剪避免闪烁', () => {
+  const src = readFileSync(join(ROOT, 'extension', 'src', 'bubbles.js'), 'utf8');
+  const observations = [];
+  let resizeCb = null;
+  let rafQueue = [];
+
+  class MockMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe(target, opts) { observations.push({ observer: this, target, opts }); }
+    disconnect() {}
+  }
+  class MockResizeObserver {
+    constructor(cb) { resizeCb = cb; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  let turn = null;
+  const chunkAttrs = new Set();
+  const chunk = {
+    toggleAttribute(k, v) { v ? chunkAttrs.add(k) : chunkAttrs.delete(k); },
+    hasAttribute: k => chunkAttrs.has(k),
+    // 复刻显式 height: 520px 在 data-aib-collapsed + data-aib-clip 下被 max-height: 240px 压扁的场景
+    get scrollHeight() {
+      return (turn.hasAttribute('data-aib-collapsed') && chunkAttrs.has('data-aib-clip')) ? 240 : 520;
+    }
+  };
+  const content = {
+    nodeType: 1,
+    style: {},
+    textContent: 'long user message',
+    querySelector: () => null,
+    querySelectorAll: sel => sel.includes('ms-prompt-chunk.text-chunk') ? [chunk] : [],
+    closest: sel => sel.includes('.user') ? turn : null
+  };
+  const prompt = {
+    firstElementChild: content,
+    querySelector: sel => sel === '.turn-content' ? content : null,
+    closest: sel => sel.includes('.user') ? turn : null
+  };
+  turn = {
+    nodeType: 1,
+    isConnected: true,
+    attrs: new Set(),
+    querySelector: sel => sel === '.user-prompt-container' ? prompt : null,
+    querySelectorAll: () => [],
+    toggleAttribute(k, v) { v ? this.attrs.add(k) : this.attrs.delete(k); },
+    hasAttribute: k => turn.attrs.has(k),
+    classList: { contains: cls => cls === 'render' },
+    append() {},
+    closest: sel => sel.includes('.user') ? turn : null
+  };
+
+  const ctx = {
+    WeakMap, WeakSet, Set,
+    MutationObserver: MockMutationObserver,
+    ResizeObserver: MockResizeObserver,
+    setTimeout, clearTimeout,
+    requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+    document: {
+      body: { nodeName: 'BODY' },
+      createElement: () => ({ type: '', className: '', hidden: false, style: {}, addEventListener() {}, setAttribute() {} }),
+      querySelectorAll: sel => sel.includes('.user') ? [turn] : [],
+      addEventListener() {}
+    },
+    globalThis: {}
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx);
+
+  ctx.AIPBubbles.init();
+  assert.equal(turn.hasAttribute('data-aib-collapsed'), true, '首次处理即完成折叠');
+  assert.equal(chunk.hasAttribute('data-aib-clip'), true, '首次处理为内层 text-chunk 标记 data-aib-clip');
+
+  // 1. 首次 ResizeObserver 回调同宽送达时不得触发多余重测
+  resizeCb([{ target: prompt, contentRect: { width: 640, height: 240 } }]);
+  assert.equal(rafQueue.length, 0, '首帧 ResizeObserver 记录初始宽度并跳过折叠气泡重测');
+
+  // 2. turn-actions 挂载/移除 .aip-turn-bar 不得触发气泡标脏与重测
+  const turnObs = observations.find(o => o.target === turn);
+  const actionBar = { classList: { contains: cls => cls === 'aip-turn-bar' } };
+  turnObs.observer.cb([{ type: 'childList', target: turn, addedNodes: [actionBar], removedNodes: [] }]);
+  assert.equal(rafQueue.length, 0, '扩展自身注入 .aip-turn-bar 不触发气泡重测');
+
+  // 3. 视口宽度变化触发真实重测时，必须临时解除裁剪读取真实 520px 高度，稳定保留折叠与 data-aib-clip
+  resizeCb([{ target: prompt, contentRect: { width: 480, height: 240 } }]);
+  assert.equal(rafQueue.length, 1, '宽度变化时调度一次重测');
+  rafQueue.splice(0).forEach(fn => fn());
+  assert.equal(turn.hasAttribute('data-aib-collapsed'), true, '宽度变化重测后保持折叠');
+  assert.equal(chunk.hasAttribute('data-aib-clip'), true, '宽度变化重测后保持 data-aib-clip，不退回 240px 误判');
+});

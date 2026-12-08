@@ -3839,6 +3839,7 @@ globalThis.AIPBubbles = (() => {
       state.prompt = prompt;
       state.dirty = true;
       state.chunksMeasured = false;
+      state.lastWidth = undefined;
       resize.observe(prompt);
     }
     const content = prompt.querySelector('.turn-content');
@@ -3851,11 +3852,18 @@ globalThis.AIPBubbles = (() => {
     container.toggleAttribute('data-aib-ready', ready);
     const placeholder = prompt.firstElementChild;
 
-    // 读取内联样式高度 (不触发重排)
+    // 读取内联样式高度 (不触发重排)；重测已折叠气泡时临时解除裁剪以读取真实展开高度
+    const wasCollapsed = container.hasAttribute('data-aib-collapsed');
+    const measureUnclipped = () => {
+      if (wasCollapsed) container.toggleAttribute('data-aib-collapsed', false);
+      const measured = measureContentHeight(content, chunks, state.clipped);
+      if (wasCollapsed) container.toggleAttribute('data-aib-collapsed', true);
+      return measured;
+    };
     const placeholderHeight = parseFloat(placeholder?.style.height) || 0;
     let height = placeholderHeight;
     if (height <= COLLAPSE_THRESHOLD_PX && (state.dirty || !state.measuredHeight)) {
-      state.measuredHeight = measureContentHeight(content, chunks, state.clipped);
+      state.measuredHeight = measureUnclipped();
       state.dirty = false;
       state.chunksMeasured = true;
     }
@@ -3864,7 +3872,7 @@ globalThis.AIPBubbles = (() => {
     const long = ready && height > COLLAPSE_THRESHOLD_PX;
     const collapsed = long && !state.expanded && !editing;
     if (collapsed && chunks.length && (state.dirty || !state.chunksMeasured)) {
-      measureContentHeight(content, chunks, state.clipped);
+      measureUnclipped();
       state.dirty = false;
       state.chunksMeasured = true;
     }
@@ -3932,6 +3940,7 @@ globalThis.AIPBubbles = (() => {
       const state = container && states.get(container);
       const width = Math.round(entry.contentRect.width);
       if (state) {
+        if (state.lastWidth === undefined) state.lastWidth = width;
         if (container.hasAttribute('data-aib-collapsed') && state.chunksMeasured && state.lastWidth === width) continue;
         state.lastWidth = width;
         state.dirty = true;
@@ -3943,6 +3952,9 @@ globalThis.AIPBubbles = (() => {
     }
   });
 
+  const isExtensionNode = node => !!node?.classList &&
+    (node.classList.contains('aib-toggle') || node.classList.contains('aip-turn-bar'));
+
   const turnObserver = new MutationObserver(records => {
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
@@ -3950,12 +3962,14 @@ globalThis.AIPBubbles = (() => {
       if (target?.closest('.aib-toggle, .aip-turn-bar')) continue;
       const userContainer = target?.closest(selector);
       if (!userContainer) continue;
+      if (record.type === 'childList') {
+        const hasRelevantAdd = Array.from(record.addedNodes).some(n => !isExtensionNode(n));
+        const hasRelevantRemove = Array.from(record.removedNodes).some(n => !isExtensionNode(n));
+        if (!hasRelevantAdd && !hasRelevantRemove) continue;
+      }
       const state = states.get(userContainer);
       if (state) state.dirty = true;
-      const hasRelevantAdd = Array.from(record.addedNodes).some(n => !n.classList?.contains('aib-toggle'));
-      if (hasRelevantAdd || record.type !== 'childList' || record.removedNodes.length > 0) {
-        schedule(userContainer);
-      }
+      schedule(userContainer);
     }
   });
 
