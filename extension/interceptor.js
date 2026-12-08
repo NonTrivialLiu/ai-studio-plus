@@ -1,5 +1,5 @@
 /* 由 scripts/build.mjs 生成，请勿手改：修改 extension/src 或 extension/styles 后运行 npm run build。 */
-/* interceptor.js ← src/protocol.js + src/prompts-parser.js + src/interceptor.js */
+/* interceptor.js ← src/protocol.js + src/prompts-parser.js + src/generation-tracker.js + src/interceptor.js */
 /**
  * AI Studio Plus - Protocol
  * MAIN 世界 (interceptor.js) 与 ISOLATED 世界 (content.js) 之间的消息信封。
@@ -17,9 +17,10 @@ globalThis.AIPProtocol = (() => {
   // MAIN → ISOLATED
   const PAGE = 'prompts:page';              // { mode: 'replace' | 'append', items, hasMore, unrecognized, requestId }
   const ERROR = 'prompts:error';            // { code, requestId }
-  const INVALIDATED = 'prompts:invalidated';  // {} 有会话被新建、改名或删除，列表需要重新同步
+  const INVALIDATED = 'prompts:invalidated';  // { reason?, deletedId?, skipRefresh? } 有会话被新建、改名或删除
   const ROUTE = 'route:changed';            // { path }
   const RESULT = 'action:result';           // { requestId, action, ok, code? }  改名 / 复制 / 删除的结果
+  const GENERATION = 'generation:state';    // { phase: 'idle'|'streaming'|'pending-save', promptId, saved?, reason? }
 
   // ISOLATED → MAIN
   const HELLO = 'hello';                    // {} ISOLATED 世界已就绪
@@ -51,7 +52,7 @@ globalThis.AIPProtocol = (() => {
   }
 
   return Object.freeze({
-    PAGE, ERROR, INVALIDATED, ROUTE, RESULT, HELLO, REQUEST, ACTION,
+    PAGE, ERROR, INVALIDATED, ROUTE, RESULT, GENERATION, HELLO, REQUEST, ACTION,
     PAGE_PACING_MS, ID_PATTERN, collapseSpaces, isImeComposing, send, receive
   });
 })();
@@ -193,6 +194,181 @@ globalThis.AIPPromptsParser = (() => {
 })();
 
 /**
+ * AI Studio Plus - Generation Tracker
+ * 运行在宿主页面的 MAIN 世界（随 interceptor.js 打包）：
+ *   1. 追踪在途 GenerateContent / Interaction / 多模态生成请求，识别流式生成态 (streaming)；
+ *   2. 在流正常结束后进入 3000ms Drive 防抖落盘守卫态 (pending-save，上限 6500ms 兜底防卡死)；
+ *   3. 监听 CreatePrompt / UpdatePrompt 返回 200 并提取真实 promptId，确认落盘后回归 idle (saved: true)。
+ */
+globalThis.AIPGenerationTracker = (() => {
+  const protocol = globalThis.AIPProtocol;
+  const ID = protocol.ID_PATTERN;
+  const GEN_RPC = /MakerSuiteService\/(GenerateContent|StreamGenerateContent|CreateInteractionStream|GetInteractionStream|GenerateImage|GenerateVideo)(?=[?#]|$)/;
+  const ROUTE = /^\/prompts\/(?!new_chat(?:\/|$))([A-Za-z0-9_-]{1,128})(?:[/?#]|$)/;
+  const PROMPT_REF = /prompts\/([A-Za-z0-9_-]{1,128})/;
+  const SAVE_GUARD_MAX_MS = 6500;
+
+  const activeTrackers = new Set();
+  let phase = 'idle';          // 'idle' | 'streaming' | 'pending-save'
+  let promptId = null;
+  let startedPath = '';
+  let streamStartedAt = 0;
+  let streamEndedAt = 0;
+  let saveTimer = 0;
+
+  function pathnameOf(path) {
+    return typeof path === 'string' ? path.split(/[?#]/)[0] : location.pathname;
+  }
+
+  function promptIdFromPath(path) {
+    const match = ROUTE.exec(pathnameOf(path));
+    return match && ID.test(match[1]) ? match[1] : null;
+  }
+
+  function promptIdFromText(text) {
+    if (typeof text !== 'string' || !text) return null;
+    const match = PROMPT_REF.exec(text);
+    return match && ID.test(match[1]) ? match[1] : null;
+  }
+
+  function emit(extra) {
+    protocol.send(protocol.GENERATION, Object.assign({ phase, promptId }, extra || null));
+  }
+
+  function clearSaveTimer() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+  }
+
+  function finishIdle(saved, reason, finalPromptId) {
+    clearSaveTimer();
+    const resolvedId = finalPromptId !== undefined ? finalPromptId : promptId;
+    phase = 'idle';
+    promptId = null;
+    startedPath = '';
+    streamStartedAt = 0;
+    streamEndedAt = 0;
+    emit({ promptId: resolvedId || null, saved: !!saved, reason: reason || null });
+  }
+
+  function isGenerateUrl(url) {
+    return typeof url === 'string' && GEN_RPC.test(url);
+  }
+
+  function isWatchingSave() {
+    return phase === 'pending-save' || (phase === 'streaming' && !promptId);
+  }
+
+  function onStart(tracker) {
+    if (!tracker || tracker.kind !== 'generate' || activeTrackers.has(tracker)) return;
+    clearSaveTimer();
+    // 全新一轮生成强制从当前路由重建 promptId，防止上轮残留 ID 串话到 new_chat
+    if (activeTrackers.size === 0) {
+      startedPath = location.pathname;
+      promptId = promptIdFromPath(startedPath);
+      streamStartedAt = Date.now();
+    }
+    activeTrackers.add(tracker);
+    phase = 'streaming';
+    emit({ reason: 'start' });
+  }
+
+  function onEnd(tracker, ok, text) {
+    if (!tracker) return;
+    if (tracker.kind === 'generate') {
+      if (!activeTrackers.delete(tracker)) return;
+      if (activeTrackers.size > 0) return;
+      if (!ok || tracker.aborted) {
+        finishIdle(false, tracker.aborted ? 'aborted' : 'error', promptId);
+        return;
+      }
+      const curId = promptIdFromPath();
+      const onStartedNewChat = !promptIdFromPath(startedPath) && pathnameOf() === startedPath;
+      if ((promptId && curId !== promptId && !onStartedNewChat) || (!promptId && pathnameOf() !== startedPath && !curId)) {
+        finishIdle(false, 'route-changed', promptId);
+        return;
+      }
+      if (!promptId) promptId = curId;
+      phase = 'pending-save';
+      streamEndedAt = Date.now();
+      emit({ reason: 'stream-done' });
+      clearSaveTimer();
+      saveTimer = setTimeout(() => {
+        saveTimer = 0;
+        if (phase === 'pending-save') finishIdle(false, 'save-timeout', promptId);
+      }, SAVE_GUARD_MAX_MS);
+      return;
+    }
+    if ((tracker.kind === 'create' || tracker.kind === 'update') && ok) {
+      const savedId = promptIdFromText(text) || promptIdFromText(tracker.body) || promptIdFromPath();
+      if (phase === 'streaming' && !promptId && savedId && (!tracker.sentAt || tracker.sentAt >= streamStartedAt)) {
+        promptId = savedId;
+        emit({ reason: 'id-bound' });
+        return;
+      }
+      const saveFloor = tracker.kind === 'create' ? streamStartedAt : streamEndedAt;
+      if (phase === 'pending-save' && savedId && (!tracker.sentAt || tracker.sentAt >= saveFloor) && (!promptId || savedId === promptId)) {
+        finishIdle(true, 'saved', savedId);
+      }
+    }
+  }
+
+  // fetch 流式生成消费克隆体以感知流结束；任何克隆/读取异常均安全退化为 false，避免 inflight 泄漏
+  function watchFetch(tracker, pending, settle) {
+    pending.then(response => {
+      if (!response || !response.ok) return settle(tracker, false, '');
+      try {
+        const copy = typeof response.clone === 'function' ? response.clone() : null;
+        const reader = copy && copy.body && typeof copy.body.getReader === 'function' ? copy.body.getReader() : null;
+        if (!reader) return settle(tracker, false, '');
+        const drain = () => {
+          try {
+            reader.read().then(
+              chunk => (chunk && !chunk.done ? drain() : settle(tracker, true, '')),
+              err => {
+                if (err && err.name === 'AbortError') tracker.aborted = true;
+                settle(tracker, false, '');
+              }
+            );
+          } catch (_) {
+            settle(tracker, false, '');
+          }
+        };
+        drain();
+      } catch (_) {
+        settle(tracker, false, '');
+      }
+    }, err => {
+      if (err && err.name === 'AbortError') tracker.aborted = true;
+      settle(tracker, false, '');
+    });
+  }
+
+  function onRoute(path) {
+    if (phase === 'idle') return;
+    const nextPath = pathnameOf(path);
+    const nextId = promptIdFromPath(nextPath);
+    if (promptId && nextId !== promptId) {
+      activeTrackers.clear();
+      finishIdle(false, 'route-changed', promptId);
+      return;
+    }
+    // new_chat 未绑定 ID 时，跳去 /library 等非会话页说明已离开原组件
+    if (!promptId && nextPath !== startedPath && !nextId) {
+      activeTrackers.clear();
+      finishIdle(false, 'route-changed', null);
+    }
+  }
+
+  function replay() {
+    if (phase !== 'idle') emit({ reason: 'replay' });
+  }
+
+  return { isGenerateUrl, isWatchingSave, onStart, onEnd, watchFetch, onRoute, replay };
+})();
+
+/**
  * AI Studio Plus - Interceptor
  * 运行在宿主页面的 MAIN 世界 (document_start)，挂钩 XMLHttpRequest 与 fetch：
  *   1. 读取页面自己发出的 ListPrompts 响应，整理成 { id, title, updatedAt } 推给扩展世界；
@@ -212,10 +388,12 @@ globalThis.AIPPromptsParser = (() => {
 
   const protocol = globalThis.AIPProtocol;
   const parser = globalThis.AIPPromptsParser;
+  const gen = globalThis.AIPGenerationTracker;
   const parseResponse = parser.parseResponse;
   const parseRequest = parser.parseRequest;
 
   const MARKER = 'data-aip-interceptor';   // DOM 是两个世界共享的，用它告诉 main.js "主世界已就位"
+  const isMasterOff = () => document.documentElement?.getAttribute?.('data-aip-master') === '0';
   // 线上地址形如 …/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/ListPrompts：
   // 服务名前是句点。这里只认 "MakerSuiteService/<方法>"，不依赖版本号与前导字符。
   const API = /MakerSuiteService\//;
@@ -265,7 +443,8 @@ globalThis.AIPPromptsParser = (() => {
       resolved = new URL(url, location.href).href;
     } catch (_) {}
     const match = RPC.exec(resolved);
-    return { kind: match ? KINDS[match[1].toLowerCase()] : 'api', method, url: resolved, headers: {}, body: null, settled: false };
+    const kind = match ? KINDS[match[1].toLowerCase()] : (gen && gen.isGenerateUrl(resolved) ? 'generate' : 'api');
+    return { kind, method, url: resolved, headers: {}, body: null, settled: false, aborted: false };
   }
 
   function responseText(response) {
@@ -276,13 +455,7 @@ globalThis.AIPPromptsParser = (() => {
     } catch (_) {}
     return '';
   }
-
-  function failureCode(status) {
-    if (status === 401 || status === 403) return 'unauthorized';
-    if (status === 404) return 'not-found';
-    if (status === 429) return 'rate-limited';
-    return 'http';
-  }
+  const failureCode = status => (status === 401 || status === 403 ? 'unauthorized' : status === 404 ? 'not-found' : status === 429 ? 'rate-limited' : 'http');
 
   // 2. 样板：页面怎么请求 ListPrompts，我们就怎么请求 ---------------------------------------------
 
@@ -293,10 +466,10 @@ globalThis.AIPPromptsParser = (() => {
         url: tracker.url,
         headers: tracker.headers,
         pageSize: (request && request.pageSize) || (template && template.pageSize) || DEFAULT_PAGE_SIZE,
-        folder: (request && request.folder) || (template && template.folder) || ''
+        folder: request ? (request.folder || '') : ((template && template.folder) || '')
       };
       authSource = null;
-    } else if (tracker.kind === 'api' && !template) {
+    } else if ((tracker.kind === 'api' || tracker.kind === 'generate') && !template) {
       authSource = { url: tracker.url, headers: tracker.headers };
     } else if (template) {
       // 所有 MakerSuiteService 请求携带同一套请求头，其中只有 Authorization 随时间变化：顺手保鲜。
@@ -326,16 +499,23 @@ globalThis.AIPPromptsParser = (() => {
   function settle(tracker, ok, text) {
     if (tracker.settled) return;
     tracker.settled = true;
+    if (tracker.cleanup) { tracker.cleanup(); tracker.cleanup = null; }
     if (tracker.kind === 'list') {
       pageInflight = Math.max(0, pageInflight - 1);
       for (const done of Array.from(settleWaiters)) done();
     }
+    if (gen) gen.onEnd(tracker, ok, text);
     if (ok) handle(tracker, text);
     if (tracker.kind === 'list' && firstDue) takeFirstIfReady();   // 页面的那次没成功时才轮到自己
   }
 
   function handle(tracker, text) {
-    if (tracker.kind !== 'list') return invalidate(tracker.kind);
+    if (tracker.kind === 'generate') return;
+    if (tracker.kind !== 'list') {
+      const match = tracker.kind === 'delete' && typeof tracker.body === 'string' && /prompts\/([A-Za-z0-9_-]{1,128})/.exec(tracker.body);
+      if (match && ID.test(match[1])) protocol.send(protocol.INVALIDATED, { reason: 'delete', deletedId: match[1], skipRefresh: true });
+      return invalidate(tracker.kind);
+    }
     if (!text || !text.trim()) return;
     const page = parseResponse(text);
     if (!page) return publishError('unparseable', null);
@@ -378,34 +558,22 @@ globalThis.AIPPromptsParser = (() => {
   // 用页面的样板发一次请求：同一个服务、同一套请求头、带凭据 (线上接口同时校验 Cookie)。
   async function call(method, body) {
     const source = ensureTemplate();
-    if (!source || typeof nativeFetch !== 'function') {
-      throw Object.assign(new Error('no request template'), { code: 'no-template' });
-    }
+    if (!source || typeof nativeFetch !== 'function') throw Object.assign(new Error('no request template'), { code: 'no-template' });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const response = await nativeFetch(source.url.replace(/([^/?#]+)([?#].*)?$/, method + '$2'), {
-        method: 'POST',
-        credentials: 'include',
-        headers: source.headers,
-        body: JSON.stringify(body),
-        signal: controller.signal
+        method: 'POST', credentials: 'include', headers: source.headers, body: JSON.stringify(body), signal: controller.signal
       });
       if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { code: failureCode(response.status) });
       return await response.text();
-    } finally {
-      clearTimeout(timer);
-    }
+    } finally { clearTimeout(timer); }
   }
 
   async function fetchPage(token) {
     const source = ensureTemplate();
-    if (!source) {
-      throw Object.assign(new Error('no request template'), { code: 'no-template' });
-    }
-    const body = source.folder
-      ? [source.pageSize, token || null, source.folder]
-      : (token ? [source.pageSize, token] : [source.pageSize]);
+    if (!source) throw Object.assign(new Error('no request template'), { code: 'no-template' });
+    const body = source.folder ? [source.pageSize, token || null, source.folder] : (token ? [source.pageSize, token] : [source.pageSize]);
     const page = parseResponse(await call('ListPrompts', body));
     if (!page) throw Object.assign(new Error('unparseable response'), { code: 'unparseable' });
     return page;
@@ -522,6 +690,7 @@ globalThis.AIPPromptsParser = (() => {
   }
 
   async function onRequest(payload) {
+    if (isMasterOff()) return;
     const requestId = typeof payload.requestId === 'string' ? payload.requestId.slice(0, 64) : '';
     if (!requestId) return;
     if (!allowRequest()) return publishError('rate-limited', requestId);
@@ -532,13 +701,12 @@ globalThis.AIPPromptsParser = (() => {
   // 兜底注入晚于页面启动时，页面的首页请求可能已经错过：等一会儿 (给页面自己的请求留出时间)，
   // 仍然没有首页就用自己的样板补取一次。
   function onHello() {
+    if (isMasterOff()) return;
+    if (gen) gen.replay();
     if (firstPage) return publish('replace', firstPage, null);
     if (firstWanted) return;
     firstWanted = true;
-    setTimeout(() => {
-      firstDue = true;
-      takeFirstIfReady();
-    }, FIRST_PAGE_DELAY_MS);
+    setTimeout(() => { if (isMasterOff()) { firstWanted = false; return; } firstDue = true; takeFirstIfReady(); }, FIRST_PAGE_DELAY_MS);
   }
 
   // 7. 挂钩 -------------------------------------------------------------------------------------
@@ -547,56 +715,67 @@ globalThis.AIPPromptsParser = (() => {
   if (xhrPrototype) {
     const { open, send, setRequestHeader } = xhrPrototype;
     xhrPrototype.open = function(method, url) {
+      const prev = xhrTrackers.get(this);
+      const result = open.apply(this, arguments);
+      if (prev && prev.sent && !prev.settled && prev.kind && prev.kind !== 'api') { prev.aborted = true; settle(prev, false, ''); }
       xhrTrackers.set(this, track(String(method || 'GET').toUpperCase(), url));
-      return open.apply(this, arguments);
+      return result;
     };
     xhrPrototype.setRequestHeader = function(name, value) {
       const tracker = xhrTrackers.get(this);
-      if (tracker) tracker.headers[String(name)] = String(value);
+      if (tracker) {
+        const key = String(name), val = String(value);
+        const own = Object.keys(tracker.headers).find(k => k.toLowerCase() === key.toLowerCase());
+        tracker.headers[own || key] = own ? `${tracker.headers[own]}, ${val}` : val;
+      }
       return setRequestHeader.apply(this, arguments);
     };
     xhrPrototype.send = function(body) {
       const tracker = xhrTrackers.get(this);
-      if (!tracker || !tracker.kind) return send.apply(this, arguments);
+      if (!tracker || !tracker.kind || isMasterOff()) return send.apply(this, arguments);
+      tracker.sent = true;
       let outgoing = body;
       if (typeof body === 'string') tracker.body = body;
       if (tracker.kind === 'update' && typeof body === 'string') {
         const patched = guardedBody(body);
-        if (patched) {
-          outgoing = patched;
-          tracker.body = patched;
-        }
+        if (patched) outgoing = tracker.body = patched;
       }
-      if (tracker.kind === 'list') {
-        pageInflight += 1;
-        lastListSentAt = Date.now();
-      }
+      if (tracker.kind === 'list') { pageInflight += 1; lastListSentAt = Date.now(); }
+      if (tracker.kind === 'create' || tracker.kind === 'update') tracker.sentAt = Date.now();
+      if (tracker.kind === 'generate' && gen) gen.onStart(tracker);
       if (tracker.kind !== 'api') {
-        // 只读 ListPrompts 的响应体；增删改请求只看状态码。
-        this.addEventListener('loadend', () => {
-          const ok = this.status >= 200 && this.status < 300;
-          settle(tracker, ok, tracker.kind === 'list' ? responseText(this) : '');
-        });
+        const finishXhr = (ok, allowBody) => {
+          const needBody = allowBody && (tracker.kind === 'list' || ((tracker.kind === 'create' || tracker.kind === 'update') && gen && gen.isWatchingSave()));
+          settle(tracker, ok, needBody ? responseText(this) : '');
+        };
+        const pairs = [
+          ['abort', () => { tracker.aborted = true; }],
+          ['readystatechange', () => {
+            if (this.readyState >= 2 && this.status >= 200 && this.status < 300) tracker.hadOk = true;
+            // Google Closure XhrIo 在流式末帧 (readyState=3) 即主动回收 XHR (3 → 0)，不会触发 loadend
+            if (this.readyState === 0) finishXhr(tracker.kind === 'generate' && !!tracker.hadOk, false);
+          }],
+          ['loadend', () => finishXhr(this.status >= 200 && this.status < 300, true)]
+        ];
+        tracker.cleanup = () => pairs.forEach(([type, fn]) => this.removeEventListener(type, fn));
+        pairs.forEach(([type, fn]) => this.addEventListener(type, fn));
       }
       learn(tracker);
-      if (outgoing === body) return send.apply(this, arguments);
-      const args = Array.prototype.slice.call(arguments);
-      args[0] = outgoing;
-      return send.apply(this, args);
+      const args = outgoing === body ? arguments : [outgoing].concat(Array.prototype.slice.call(arguments, 1));
+      try { return send.apply(this, args); } catch (err) {
+        if (tracker.kind !== 'api') settle(tracker, false, '');
+        throw err;
+      }
     };
-  }
-
-  async function readFetchBody(request, init) {
-    if (init && typeof init.body === 'string') return init.body;
-    if (request && typeof request.clone === 'function') return request.clone().text();
-    return null;
   }
 
   if (typeof nativeFetch === 'function') {
     globalThis.fetch = function(input, init) {
+      if (isMasterOff()) return nativeFetch.apply(this, arguments);
       const request = input && typeof input === 'object' ? input : null;
       const method = String((init && init.method) || (request && request.method) || 'GET').toUpperCase();
       const tracker = track(method, typeof input === 'string' ? input : (request && request.url) || '');
+      if (!tracker.kind) return nativeFetch.apply(this, arguments);
       try {
         new Headers((init && init.headers) || (request && request.headers) || undefined)
           .forEach((value, name) => { tracker.headers[name] = value; });
@@ -613,6 +792,10 @@ globalThis.AIPPromptsParser = (() => {
           tracker.body = patched;
         }
       }
+      let listBodyClone = null;
+      if (tracker.kind === 'list' && tracker.body === null && request && typeof request.clone === 'function') {
+        try { listBodyClone = request.clone(); } catch (_) {}
+      }
       const pending = needsRequestUpdateGuard
         ? request.clone().text().then(raw => {
             const patched = guardedBody(raw);
@@ -624,35 +807,31 @@ globalThis.AIPPromptsParser = (() => {
             return nativeFetch.call(this, input, Object.assign({}, init, { body: patched }));
           }, () => nativeFetch.call(this, input, init))
         : nativeFetch.apply(this, callInit === init ? arguments : [input, callInit]);
-      if (tracker.kind) {
-        if (tracker.kind === 'list') {
-          pageInflight += 1;
-          lastListSentAt = Date.now();
-        }
-        learn(tracker);
-        if (tracker.kind === 'list') {
-          // 克隆响应必须在返回给调用方之前排队，否则调用方读完正文后就克隆不到了。
-          const cloned = pending.then(response => {
-            try { return response.clone(); } catch (_) { return null; }
+      if (tracker.kind === 'list') { pageInflight += 1; lastListSentAt = Date.now(); }
+      if (tracker.kind === 'create' || tracker.kind === 'update') tracker.sentAt = Date.now();
+      learn(tracker);
+      if (tracker.kind === 'list') {
+        // 克隆响应必须在返回给调用方之前排队，否则调用方读完正文后就克隆不到了。
+        const cloned = pending.then(r => { try { return r.clone(); } catch (_) { return null; } }, () => null);
+        const bodyReady = tracker.body !== null ? Promise.resolve(tracker.body) :
+          (listBodyClone ? listBodyClone.text() : Promise.resolve(null)).then(body => {
+            if (body !== null) { tracker.body = body; learn(tracker); }
+            return body;
           }, () => null);
-          const bodyReady = tracker.body !== null
-            ? Promise.resolve(tracker.body)
-            : readFetchBody(request, init).then(body => {
-                if (body !== null) {
-                  tracker.body = body;
-                  learn(tracker);
-                }
-                return body;
-              }, () => null);
-          bodyReady
-            .then(() => cloned)
-            .then(copy => {
-              if (!copy) return settle(tracker, false, '');
-              copy.text().then(text => settle(tracker, copy.ok, text), () => settle(tracker, copy.ok, ''));
-            }, () => settle(tracker, false, ''));
-        } else if (tracker.kind !== 'api') {
-          pending.then(response => settle(tracker, response.ok, ''), () => settle(tracker, false, ''));
-        }
+        bodyReady.then(() => cloned).then(copy => {
+          if (!copy) return settle(tracker, false, '');
+          copy.text().then(text => settle(tracker, copy.ok, text), () => settle(tracker, copy.ok, ''));
+        }, () => settle(tracker, false, ''));
+      } else if (tracker.kind === 'generate' && gen) {
+        gen.onStart(tracker);
+        gen.watchFetch(tracker, pending, settle);
+      } else if (tracker.kind !== 'api') {
+        pending.then(response => {
+          if ((tracker.kind === 'create' || tracker.kind === 'update') && response.ok && gen && gen.isWatchingSave()) {
+            return response.clone().text().then(text => settle(tracker, true, text), () => settle(tracker, true, ''));
+          }
+          settle(tracker, response.ok, '');
+        }, () => settle(tracker, false, ''));
       }
       return pending;
     };
@@ -669,11 +848,19 @@ globalThis.AIPPromptsParser = (() => {
       const path = location.pathname + location.search;
       if (path !== lastPath) {
         lastPath = path;
+        if (gen) gen.onRoute(path);
         protocol.send(protocol.ROUTE, { path });
       }
       return result;
     };
   }
+  window.addEventListener('popstate', () => {
+    const path = location.pathname + location.search;
+    if (path !== lastPath) {
+      lastPath = path;
+      if (gen) gen.onRoute(path);
+    }
+  });
 
   protocol.receive(protocol.HELLO, onHello);
   protocol.receive(protocol.REQUEST, onRequest);

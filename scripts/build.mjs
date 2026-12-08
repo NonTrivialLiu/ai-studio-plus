@@ -15,9 +15,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const EXTENSION = join(ROOT, 'extension');
 
 export const BUNDLES = [
-  { target: 'content.js', sources: ['src/protocol.js', 'src/history-store.js', 'src/sidebar-shared.js', 'src/sidebar-edit.js', 'src/sidebar-selection.js', 'src/sidebar-menu.js', 'src/sidebar.js', 'src/sidebar-space.js', 'src/nav-collapse.js', 'src/run-settings-peek.js', 'src/bubbles.js', 'src/main.js'] },
-  { target: 'interceptor.js', sources: ['src/protocol.js', 'src/prompts-parser.js', 'src/interceptor.js'] },
-  { target: 'content.css', sources: ['styles/bubbles.css', 'styles/sidebar.css', 'styles/nav-collapse.css', 'styles/run-settings-peek.css', 'styles/performance.css'] }
+  { target: 'background.js', sources: ['src/background.js'] },
+  { target: 'popup.js', sources: ['src/settings-store.js', 'src/popup.js'] },
+  { target: 'popup.css', sources: ['styles/popup.css'] },
+  { target: 'content.js', sources: ['src/settings-store.js', 'src/protocol.js', 'src/pin-store.js', 'src/history-store.js', 'src/generation-title.js', 'src/generation-transport.js', 'src/generation-guard.js', 'src/sidebar-shared.js', 'src/sidebar-active.js', 'src/sidebar-edit.js', 'src/sidebar-selection.js', 'src/sidebar-menu.js', 'src/sidebar.js', 'src/sidebar-space.js', 'src/nav-collapse.js', 'src/run-settings-peek.js', 'src/bubbles.js', 'src/turn-dom.js', 'src/turn-actions.js', 'src/main.js'] },
+  { target: 'interceptor.js', sources: ['src/protocol.js', 'src/prompts-parser.js', 'src/generation-tracker.js', 'src/interceptor.js'] },
+  { target: 'content.css', sources: ['styles/bubbles.css', 'styles/turn-actions.css', 'styles/sidebar.css', 'styles/nav-collapse.css', 'styles/run-settings-peek.css', 'styles/performance.css'] }
 ];
 
 function banner(target) {
@@ -27,7 +30,7 @@ function banner(target) {
 
 export function buildBundle(bundle) {
   return banner(bundle.target) + bundle.sources
-    .map(source => readFileSync(join(EXTENSION, source), 'utf8').trimEnd())
+    .map(source => readFileSync(join(EXTENSION, source), 'utf8').replace(/\r\n/g, '\n').trimEnd())
     .join('\n\n') + '\n';
 }
 

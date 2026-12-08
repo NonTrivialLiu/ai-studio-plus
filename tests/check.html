@@ -49,7 +49,7 @@
     try {
       await waitUntil(() => user('long').hasAttribute('data-aib-collapsed'), 1500, '初始化长消息折叠');
       assert(user('short').querySelector('button').hidden, '短消息完整显示');
-      assert(user('media').hasAttribute('data-aib-ready') && user('media').querySelector('button').hidden && getComputedStyle(user('media')).backgroundColor === 'rgb(17, 17, 17)', '纯媒体消息渲染为深色气泡且不折叠');
+      assert(user('media').hasAttribute('data-aib-ready') && user('media').querySelector('button').hidden, '纯媒体消息就绪且不折叠');
       assert(user('long').hasAttribute('data-aib-collapsed'), '长消息默认折叠');
       assert(!user('unloaded').hasAttribute('data-aib-ready') && !user('unloaded').hasAttribute('data-aib-collapsed'), '未加载正文时保留原生占位且不绘制黑块');
 
@@ -79,8 +79,8 @@
 
       const editor = document.createElement('textarea');
       user('long').append(editor);
-      await waitUntil(() => !user('long').hasAttribute('data-aib-collapsed') && button.hidden, 1500, 'textarea 编辑时完整显示');
-      assert(!user('long').hasAttribute('data-aib-collapsed') && button.hidden, '编辑时完整显示');
+      await waitUntil(() => !user('long').hasAttribute('data-aib-ready') && !user('long').hasAttribute('data-aib-collapsed') && button.hidden, 1500, 'textarea 编辑时释放 ready 与折叠');
+      assert(!user('long').hasAttribute('data-aib-ready') && !user('long').hasAttribute('data-aib-collapsed') && button.hidden, '编辑时释放样式并完整显示');
       editor.remove();
       await waitUntil(() => user('long').hasAttribute('data-aib-collapsed'), 1500, '退出编辑恢复折叠');
       assert(user('long').hasAttribute('data-aib-collapsed'), '退出编辑恢复折叠');
@@ -100,9 +100,9 @@
       assert(user('added').querySelectorAll('.aib-toggle').length === 1, '新消息添加一个折叠按钮');
       assert(!document.querySelector('#model .aib-toggle'), '模型回答保持原样');
 
-      const rect = user('short').getBoundingClientRect();
-      const host = user('short').parentElement.getBoundingClientRect();
-      assert(Math.abs(rect.right - host.right) < 1 && rect.width < host.width, '用户气泡较窄且靠右');
+      const buttonRect = user('long').querySelector('.aib-toggle').getBoundingClientRect();
+      const host = user('long').getBoundingClientRect();
+      assert(Math.abs(buttonRect.right - host.right) < 2, '展开/收起按钮贴合气泡右下角');
 
       const streamingModel = document.querySelector('#model').cloneNode(true);
       streamingModel.id = 'streaming-model';

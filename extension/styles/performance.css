@@ -6,86 +6,99 @@
    - 保留模型加载指示器 (Spinner)、进度条与打字光标动效
    ========================================================================== */
 
-/* 1. 定向禁用顶栏、侧栏与浮层 backdrop-filter，释放 Chrome GPU Process */
-ms-header,
-.mat-toolbar,
-ms-navbar-v2,
-ms-navbar-v2 .nav-content,
-ms-navbar-v2 .nav-flyout-panel,
-ms-right-side-panel,
-ms-run-settings,
-ms-prompt-nav,
-ms-model-parameters,
-.cdk-overlay-pane,
-.cdk-overlay-backdrop,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-mdc-tooltip-panel,
-.mat-expansion-panel,
-.prompt-box-container,
-.floating-toggle-button {
+/* 1. 定向禁用顶栏、侧栏与浮层 backdrop-filter，释放 Chrome GPU Process（仅 data-aip-feat-perf="1" 开启时生效） */
+html[data-aip-feat-perf="1"] :is(
+  ms-header,
+  .mat-toolbar,
+  ms-navbar-v2,
+  ms-navbar-v2 .nav-content,
+  ms-navbar-v2 .nav-flyout-panel,
+  ms-right-side-panel,
+  ms-run-settings,
+  ms-prompt-nav,
+  ms-model-parameters,
+  .cdk-overlay-pane,
+  .cdk-overlay-backdrop,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel,
+  .mat-mdc-tooltip-panel,
+  .mat-expansion-panel,
+  .prompt-box-container,
+  .floating-toggle-button
+) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
 /* 2. 覆盖半透明浮层背景，确保滤镜移除后文字与界面清晰无遮挡
-      (颜色取站点主题变量，明暗主题各自成立) */
-.mat-toolbar,
-ms-header,
-ms-navbar-v2 .nav-flyout-panel,
-ms-prompt-nav,
-ms-model-parameters,
-.cdk-overlay-pane,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-expansion-panel {
+      (颜色取站点主题变量，明暗主题各自成立；不覆盖 .mat-expansion-panel，避免破坏代码块底色) */
+html[data-aip-feat-perf="1"] ms-header {
+  background-color: var(--color-v3-surface, light-dark(#fcfcfc, #191919)) !important;
+}
+
+html[data-aip-feat-perf="1"] :is(
+  .mat-toolbar,
+  ms-navbar-v2 .nav-flyout-panel,
+  ms-prompt-nav,
+  ms-model-parameters,
+  .cdk-overlay-pane,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel
+) {
   background-color: var(--color-v3-surface-container, var(--color-surface, light-dark(#ffffff, #1f1f1f))) !important;
 }
 
 /* 自带圆角面板的浮层：外壳保持透明，免得外壳的方角从面板圆角后面露出来 */
-.cdk-overlay-pane:has(> .mat-mdc-menu-panel),
-.cdk-overlay-pane:has(> .mat-mdc-select-panel),
-.cdk-overlay-pane:has(> .mat-mdc-dialog-container),
-.cdk-overlay-pane:has(> .mat-mdc-tooltip-panel),
-.cdk-overlay-pane:has(> .nav-flyout-panel) {
+html[data-aip-feat-perf="1"] :is(
+  .cdk-overlay-pane:has(> .mat-mdc-menu-panel),
+  .cdk-overlay-pane:has(> .mat-mdc-select-panel),
+  .cdk-overlay-pane:has(> .mat-mdc-dialog-container),
+  .cdk-overlay-pane:has(> .mat-mdc-tooltip-panel),
+  .cdk-overlay-pane:has(> .nav-flyout-panel)
+) {
   background-color: transparent !important;
 }
 
 /* 3. 禁用平滑滚动，消除滚动时 GPU 复合层的连续重栅格化 (Rasterization) */
-html, body, :root {
+html[data-aip-feat-perf="1"],
+html[data-aip-feat-perf="1"] body {
   scroll-behavior: auto !important;
 }
 
 /* 4. 仅作用于布局壳层与常用交互控件的零延迟过渡 (自然避开进度 Spinner，避免全节点通配重算) */
-ms-navbar-v2,
-ms-navbar-v2 .nav-content,
-ms-navbar-v2 button,
-ms-navbar-v2 a,
-ms-right-side-panel,
-ms-run-settings,
-.cdk-overlay-pane,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-expansion-panel,
-ms-chat-turn,
-.chat-turn-container,
-.mat-mdc-button,
-.mat-mdc-icon-button,
-.mdc-button,
-.mat-mdc-menu-item {
+html[data-aip-feat-perf="1"] :is(
+  ms-navbar-v2,
+  ms-navbar-v2 .nav-content,
+  ms-navbar-v2 button,
+  ms-navbar-v2 a,
+  ms-right-side-panel,
+  ms-run-settings,
+  .cdk-overlay-pane,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel,
+  .mat-expansion-panel,
+  ms-chat-turn,
+  .chat-turn-container,
+  .mat-mdc-button,
+  .mat-mdc-icon-button,
+  .mdc-button,
+  .mat-mdc-menu-item
+) {
   transition-duration: 0s !important;
   transition-delay: 0s !important;
 }
 
 /* 5. 禁用持续消耗 GPU 的无限循环动效与推广组件 */
-ms-promotion,
-ms-banner,
-.sparkle,
-.shimmer,
-.glow-effect,
-.mat-ripple {
+html[data-aip-feat-perf="1"] :is(
+  ms-promotion,
+  ms-banner,
+  .sparkle,
+  .shimmer,
+  .glow-effect,
+  .mat-ripple
+) {
   animation: none !important;
 }

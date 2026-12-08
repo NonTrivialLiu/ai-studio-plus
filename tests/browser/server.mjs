@@ -45,6 +45,16 @@ export async function startFixture({ total = 350 } = {}) {
   const log = [];
   const nonceSeen = new Set();
   const failures = new Map();        // 接口名 → 下一次调用返回的状态码 (模拟失败)
+  let holdGen = false;
+  const heldGenerates = [];          // 挂起中的 GenerateContent 响应回调
+
+  function releaseGenerate(status = 200) {
+    holdGen = false;
+    while (heldGenerates.length) heldGenerates.shift()(status);
+  }
+  function releaseNextGenerate(status = 200) {
+    if (heldGenerates.length) heldGenerates.shift()(status);
+  }
 
   // 序号为偶数的会话标题是英文 ("Session NNNN about RL tuning")，奇数是中文。
   function reset() {
@@ -58,6 +68,7 @@ export async function startFixture({ total = 350 } = {}) {
     log.length = 0;
     nonceSeen.clear();
     failures.clear();
+    releaseGenerate(200);
   }
   reset();
 
@@ -81,10 +92,11 @@ export async function startFixture({ total = 350 } = {}) {
       response.writeHead(404);
       return response.end();
     }
-    // 与线上一样启用 Trusted Types：扩展的主世界脚本若用 innerHTML 会直接抛错。
+    // 与线上一样启用 Trusted Types 与 COOP：扩展的主世界脚本若用 innerHTML 会直接抛错。
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': "require-trusted-types-for 'script'",
+      'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
       'Cache-Control': 'no-store'
     });
     // 页面服务器要先于接口服务器启动，接口地址在服务器启动后再回填。
@@ -135,6 +147,13 @@ export async function startFixture({ total = 350 } = {}) {
       if (failure === 'network') return request.socket.destroy();
       return reply(failure, JSON.stringify([13, 'simulated failure']));
     }
+    if (name === 'GenerateContent') {
+      if (!holdGen) return reply(200, '[[["fixture-reply"]]]');
+      heldGenerates.push(status => {
+        if (!response.writableEnded) reply(status, status === 200 ? '[[["fixture-reply"]]]' : '[]');
+      });
+      return;
+    }
     if (name === 'ListPrompts') {
       const offset = body && typeof body[1] === 'string' ? Number(body[1].slice(1)) : 0;
       const size = body && Number(body[0]) > 0 ? Number(body[0]) : 100;
@@ -157,7 +176,9 @@ export async function startFixture({ total = 350 } = {}) {
       // 页面新建时传标题；扩展复制时传整条会话记录 (标题在第 5 个字段)。
       const source = body[0];
       const title = Array.isArray(source) ? String(source[4] && source[4][0]) : String(source);
-      prompts.unshift({ id: `created-${++created}`, title, seconds: Math.floor(Date.now() / 1000) });
+      const id = `created-${++created}`;
+      prompts.unshift({ id, title, seconds: Math.floor(Date.now() / 1000) });
+      return reply(200, JSON.stringify([`prompts/${id}`]));
     }
     if (name === 'DeletePrompt' && body && body.length) {
       const target = typeof body === 'string' ? body : body && body[0];
@@ -192,8 +213,13 @@ ${navbar}
     log,
     reset,
     fail(name, status = 500) { failures.set(name, status); },
+    holdGenerate() { holdGen = true; },
+    releaseGenerate,
+    releaseNextGenerate,
+    get heldGenerateCount() { return heldGenerates.length; },
     get prompts() { return prompts; },
     async close() {
+      releaseGenerate(200);
       await Promise.all([page, api].map(({ server }) => new Promise(resolve => server.close(resolve))));
     }
   };

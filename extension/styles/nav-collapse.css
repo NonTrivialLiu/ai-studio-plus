@@ -1,6 +1,6 @@
 /* 预览覆盖在内容之上；原生折叠状态仍决定主内容宽度。 */
-/* 原生侧栏收起且未处于悬浮预览态时，清除宿主残留宽度（修复窄屏或 Voyager 等扩展导致的左侧空白占位） */
-ms-navbar-v2:has(> .nav-content.collapsed:not(.aip-peek)) {
+/* 原生侧栏收起且未处于悬浮预览态时，清除宿主残留宽度（仅 data-aip-feat-nav-collapse="1" 开启时生效） */
+html[data-aip-feat-nav-collapse="1"] ms-navbar-v2:has(> .nav-content.collapsed:not(.aip-peek)) {
   width: 0 !important;
   min-width: 0 !important;
 }
@@ -35,9 +35,9 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
 
 .aip-peek-pin {
   position: fixed !important;
-  position-anchor: --aip-navigation-header;
-  inset: anchor(center) anchor(right) auto auto !important;
-  translate: 0 -50%;
+  inset: var(--aip-pin-top, 14px) auto auto var(--aip-pin-left, calc(var(--aip-peek-width, 240px) - 40px)) !important;
+  z-index: 1002 !important;
+  display: none !important;
   align-items: center !important;
   justify-content: center !important;
   width: 32px !important;
@@ -51,6 +51,14 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
   cursor: pointer;
 }
 
+@supports (anchor-name: --a) {
+  .aip-peek-pin {
+    position-anchor: --aip-navigation-header;
+    inset: anchor(center) anchor(right) auto auto !important;
+    translate: 0 -50%;
+  }
+}
+
 .aip-peek-pin .material-symbols-outlined {
   width: 18px !important;
   height: 18px !important;
@@ -61,5 +69,8 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
 
 .aip-peek-pin:hover { background: var(--aip-hover) !important; }
 .aip-peek-pin:focus-visible { outline: 2px solid var(--aip-text) !important; outline-offset: -2px !important; }
-.aip-peek-pin:not(:popover-open) { display: none !important; }
-.aip-peek-pin:popover-open { display: flex !important; }
+.aip-peek-pin.is-open { display: flex !important; }
+@supports selector(:popover-open) {
+  .aip-peek-pin:not(:popover-open) { display: none !important; }
+  .aip-peek-pin:popover-open { display: flex !important; }
+}

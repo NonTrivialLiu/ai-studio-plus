@@ -6,6 +6,7 @@
  */
 globalThis.AIPHistoryStore = (() => {
   const protocol = globalThis.AIPProtocol;
+  const pinStore = globalThis.AIPPinStore || null;
   const PAGE_PACING_MS = protocol.PAGE_PACING_MS;
   const ID = protocol.ID_PATTERN;
   const DAY_MS = 86400000;
@@ -26,6 +27,7 @@ globalThis.AIPHistoryStore = (() => {
 
   const items = new Map();           // id → { id, title, updatedAt }
   const sequence = new Map();        // id → 入库序号：时间相同时保持稳定次序
+  const pinOnly = new Set();         // 仅来自本地置顶快照、尚未被本会话 ListPrompts 确认的条目
   const listeners = new Set();
   let order = [];                    // 按 updatedAt 降序的 id
   let counter = 0;
@@ -48,6 +50,8 @@ globalThis.AIPHistoryStore = (() => {
   let cacheTimer = 0;
   let cacheDirty = false;
   let view = null;
+  let active = !globalThis.AIPSettings;
+  let helloSent = false;
 
   // 1. 时间分桶 ---------------------------------------------------------------------------------
 
@@ -84,12 +88,14 @@ globalThis.AIPHistoryStore = (() => {
     return (b.updatedAt || 0) - (a.updatedAt || 0) || sequence.get(a.id) - sequence.get(b.id);
   }
 
-  function merge(list, authoritative) {
+  function merge(list, authoritative, fromCache = false) {
     const seen = new Set();
+    const merged = [];
     let floor = Infinity;
     for (const raw of list) {
       const item = sanitize(raw);
       if (!item) continue;
+      if (!fromCache) pinOnly.delete(item.id);
       const known = items.get(item.id);
       if (known) {
         known.title = item.title;
@@ -98,20 +104,28 @@ globalThis.AIPHistoryStore = (() => {
         sequence.set(item.id, counter++);
         items.set(item.id, item);
       }
+      merged.push(item);
       seen.add(item.id);
       if (item.updatedAt) floor = Math.min(floor, item.updatedAt);
     }
+    if (!fromCache && pinStore && merged.length) pinStore.syncMeta(merged);
     if (authoritative) {
-      // 首页是服务端按更新时间排好序的权威前缀：落在这个时间范围内、却不在首页里的会话，
-      // 说明已经被删除 (或有了新活动而挪到了首页里)。空首页即"没有任何会话"。
+      // 首页是服务端按更新时间排好序的权威前缀：仅对账内存列表，不因首页缺席/解析波动清空持久置顶
+      // (持久置顶只由显式取消置顶或已确认的会话删除清理)。
       if (!list.length) {
-        items.clear();
-        sequence.clear();
+        for (const id of Array.from(items.keys())) {
+          if (pinStore && pinStore.has(id)) continue;
+          items.delete(id);
+          sequence.delete(id);
+          pinOnly.delete(id);
+        }
       } else if (floor !== Infinity) {
         for (const [id, item] of items) {
+          if (pinStore && pinStore.has(id)) continue;
           if (!seen.has(id) && item.updatedAt && item.updatedAt >= floor) {
             items.delete(id);
             sequence.delete(id);
+            pinOnly.delete(id);
           }
         }
       }
@@ -120,10 +134,30 @@ globalThis.AIPHistoryStore = (() => {
     cacheDirty = true;
   }
 
+  function loadPins() {
+    if (!pinStore) return;
+    let changed = false;
+    for (const snap of pinStore.list()) {
+      const known = items.get(snap.id);
+      if (!known) {
+        sequence.set(snap.id, counter++);
+        items.set(snap.id, { id: snap.id, title: snap.title, updatedAt: snap.updatedAt });
+        pinOnly.add(snap.id);
+        changed = true;
+      } else if (pinOnly.has(snap.id) && (known.title !== snap.title || known.updatedAt !== snap.updatedAt)) {
+        known.title = snap.title;
+        known.updatedAt = snap.updatedAt;
+        changed = true;
+      }
+    }
+    if (changed) order = Array.from(items.values()).sort(compare).map(item => item.id);
+  }
+
   // 3. 派生视图 ---------------------------------------------------------------------------------
 
   function buildView() {
     const now = Date.now();
+    const pinned = [];
     const groups = [];
     let shown = 0;
     let group = null;
@@ -131,6 +165,10 @@ globalThis.AIPHistoryStore = (() => {
       const item = items.get(order[i]);
       if (query && !item.title.toLowerCase().includes(query)) continue;
       shown += 1;
+      if (pinStore && pinStore.has(item.id)) {
+        pinned.push(item);
+        continue;
+      }
       const key = bucketOf(item.updatedAt, now);
       if (!group || group.key !== key) {
         group = { key, label: BUCKETS.find(bucket => bucket.key === key).label, items: [] };
@@ -138,6 +176,7 @@ globalThis.AIPHistoryStore = (() => {
       }
       group.items.push(item);
     }
+    if (pinned.length) groups.unshift({ key: 'pinned', label: 'Pinned', items: pinned });
     // ids：当前全部会话 (含被搜索过滤掉的)。侧栏靠它分辨"被过滤"与"已删除"。
     // pageEventAt：页面自己最近一次送来分页数据的时刻，侧栏据此判断它是否还在连续翻页。
     return {
@@ -238,9 +277,11 @@ globalThis.AIPHistoryStore = (() => {
       lastReplaceAt = reply ? firstRequestedAt : lastPageEventAt;
       coverDeferredRefresh();
     }
-    merge(Array.isArray(payload.items) ? payload.items : [], payload.mode === 'replace');
+    const incoming = Array.isArray(payload.items) ? payload.items : [];
+    const unrecognizedAll = payload.mode === 'replace' && payload.unrecognized > 0 && !incoming.length;
+    if (!unrecognizedAll) merge(incoming, payload.mode === 'replace', false);
     if (typeof payload.hasMore === 'boolean') hasMore = payload.hasMore;
-    if (payload.mode === 'replace' && payload.unrecognized > 0 && !items.size) error = { code: 'unrecognized' };
+    if (unrecognizedAll) error = { code: 'unrecognized' };
     notify();
     flushQueued();
   }
@@ -258,9 +299,18 @@ globalThis.AIPHistoryStore = (() => {
     notify();
   }
 
+  function onInvalidated(payload) {
+    if (payload && typeof payload.deletedId === 'string' && ID.test(payload.deletedId)) {
+      const id = payload.deletedId;
+      if (pinOnly.has(id)) remove(id);
+      else if (pinStore && pinStore.unpin(id)) notify();
+    }
+    if (!payload || !payload.skipRefresh) refresh();
+  }
+
   protocol.receive(protocol.PAGE, onPage);
   protocol.receive(protocol.ERROR, onError);
-  protocol.receive(protocol.INVALIDATED, refresh);
+  protocol.receive(protocol.INVALIDATED, onInvalidated);
 
   // 5. 会话级缓存 -------------------------------------------------------------------------------
 
@@ -275,7 +325,7 @@ globalThis.AIPHistoryStore = (() => {
     try {
       saved = JSON.parse(raw);
     } catch (_) {}
-    if (saved && saved.v === 1 && Array.isArray(saved.items)) merge(saved.items, false);
+    if (saved && saved.v === 1 && Array.isArray(saved.items)) merge(saved.items, false, true);
   }
 
   function scheduleSave() {
@@ -288,7 +338,7 @@ globalThis.AIPHistoryStore = (() => {
         sessionStorage.setItem(CACHE_KEY, JSON.stringify({
           v: 1,
           savedAt: Date.now(),
-          items: order.slice(0, CACHE_LIMIT).map(id => items.get(id))
+          items: order.filter(id => !pinOnly.has(id)).slice(0, CACHE_LIMIT).map(id => items.get(id))
         }));
       } catch (_) {
         cacheDirty = true;   // 写不进去 (配额、隐私模式) 下次再试
@@ -296,18 +346,55 @@ globalThis.AIPHistoryStore = (() => {
     }, CACHE_DELAY_MS);
   }
 
+  function remove(id) {
+    const unpinned = !!(pinStore && pinStore.unpin(id));
+    pinOnly.delete(id);
+    const existed = items.delete(id);
+    if (!existed && !unpinned) return false;
+    if (existed) {
+      sequence.delete(id);
+      order = order.filter(key => key !== id);
+      cacheDirty = true;
+    }
+    notify();
+    return true;
+  }
+
   // 6. 对外接口 ---------------------------------------------------------------------------------
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
+    if (document.hidden || !active) return;
     view = null;             // 页面挂了一夜，跨过零点后要重新分桶
     notify();
     if (live && Date.now() - lastLiveAt > STALE_AFTER_MS) refresh();
   });
 
+  function sendHello() {
+    helloSent = true;
+    protocol.send(protocol.HELLO, {});
+  }
+
+  function setActive(on) {
+    const next = !!on;
+    if (next === active) {
+      if (active && !helloSent) sendHello();
+      return;
+    }
+    active = next;
+    if (!active) {
+      clearTimeout(paceTimer); paceTimer = 0;
+      clearTimeout(refreshTimer); refreshTimer = 0;
+      return;
+    }
+    if (!helloSent || !live) sendHello();
+    else if (Date.now() - lastLiveAt > STALE_AFTER_MS) refresh();
+  }
+
   loadCache();
+  loadPins();
   cacheDirty = false;        // 缓存读出来是什么样就还是什么样，不必原样写回去
-  protocol.send(protocol.HELLO, {});
+  if (pinStore) pinStore.subscribeExternal(() => { loadPins(); notify(); });
+  if (active) sendHello();
 
   return {
     subscribe(listener) {
@@ -315,6 +402,7 @@ globalThis.AIPHistoryStore = (() => {
       listener(getView());
       return () => listeners.delete(listener);
     },
+    setActive,
     getView,
     // 某个会话此刻的标题 (没有标题的是空串)；不在列表里时返回 null。
     titleOf(id) {
@@ -342,19 +430,29 @@ globalThis.AIPHistoryStore = (() => {
       const item = items.get(id);
       if (!item || item.title === title) return false;
       item.title = title;
+      if (pinStore) pinStore.syncMeta([item]);
       cacheDirty = true;
+      notify();
+      return true;
+    },
+    isPinned(id) {
+      return !!(pinStore && pinStore.has(id));
+    },
+    pin(id) {
+      const item = items.get(id);
+      if (!item) return { ok: false, reason: 'not-found' };
+      if (!pinStore) return { ok: false, reason: 'storage' };
+      const outcome = pinStore.pin(item);
+      if (outcome.ok && outcome.changed) notify();
+      return outcome;
+    },
+    unpin(id) {
+      if (!pinStore || !pinStore.unpin(id)) return false;
       notify();
       return true;
     },
     // 删除成功后立即移除。
-    remove(id) {
-      if (!items.delete(id)) return false;
-      sequence.delete(id);
-      order = order.filter(key => key !== id);
-      cacheDirty = true;
-      notify();
-      return true;
-    },
+    remove,
     // 兜底注入完成后调用：让主世界知道这边已经就绪，补发错过的首页。
     hello() {
       protocol.send(protocol.HELLO, {});

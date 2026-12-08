@@ -11,6 +11,11 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
     isComposing, navigate, currentPromptId, positionPopup, requestAction
   } = globalThis.__AIPSidebarParts.shared;
   const { state, store } = ctx;
+  const guard = globalThis.AIPGenerationGuard || null;
+  const isGenerating = id => {
+    const st = guard && id ? guard.statusOf(id) : null;
+    return st === 'streaming' || st === 'pending-save';
+  };
 
   function hiddenSelectedCount() {
     if (!state.selected.size || !state.view) return 0;
@@ -25,6 +30,9 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
   // 多选状态独立于当前会话；搜索只过滤显示，不改变选中的 ID。
   function renderSelection() {
     if (!state.root) return;
+    for (const id of Array.from(state.selected)) {
+      if (isGenerating(id)) state.selected.delete(id);
+    }
     state.root.classList.toggle('is-selecting', state.selecting);
     state.selectStart.hidden = state.selecting;
     state.selectStart.disabled = !state.view?.shown;
@@ -34,11 +42,12 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
     state.selectionDelete.title = state.uncertain.size ? TEXT.uncertainTitle : '';
     state.selectionExit.disabled = state.busy;
     for (const [id, row] of state.rows) {
+      const busyRow = isGenerating(id);
       const checkbox = checkboxOf(row);
       if (checkbox) {
         checkbox.checked = state.selected.has(id);
-        checkbox.disabled = state.busy;
-        checkbox.tabIndex = state.selecting ? 0 : -1;
+        checkbox.disabled = state.busy || busyRow;
+        checkbox.tabIndex = state.selecting && !busyRow ? 0 : -1;
       }
       const link = linkOf(row);
       if (link) link.tabIndex = state.selecting ? -1 : 0;
@@ -55,9 +64,10 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
     }
     ctx.menu.closeMenu();
     state.selecting = true;
-    if (id) state.selected.add(id);
+    if (id && !isGenerating(id)) state.selected.add(id);
+    ctx.reconcile?.();
     renderSelection();
-    (id ? checkboxOf(state.rows.get(id)) : state.selectionExit)?.focus({ preventScroll: true });
+    (id && !isGenerating(id) ? checkboxOf(state.rows.get(id)) : state.selectionExit)?.focus({ preventScroll: true });
   }
 
   function exitSelection() {
@@ -66,12 +76,13 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
     state.selecting = false;
     state.selected.clear();
     state.uncertain.clear();
+    ctx.reconcile?.();
     renderSelection();
     (state.selectStart.disabled ? state.input : state.selectStart).focus({ preventScroll: true });
   }
 
   function setSelected(id, selected) {
-    if (state.busy) return;
+    if (state.busy || (selected && isGenerating(id))) return;
     if (selected) state.selected.add(id);
     else {
       state.selected.delete(id);
@@ -210,7 +221,8 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
 
   async function deleteSelected() {
     if (state.busy || !state.batchDialog) return;
-    const ids = Array.from(state.selected);
+    const ids = Array.from(state.selected).filter(id => !isGenerating(id));
+    if (!ids.length) { closeBatchDialog(true); renderSelection(); return; }
     const active = currentPromptId();
     let removed = 0;
     let failed = 0;
@@ -219,6 +231,11 @@ globalThis.__AIPSidebarParts.createSelection = function createSelection(ctx) {
     state.busy = true;
     renderSelection();
     for (const [index, id] of ids.entries()) {
+      // 批删途中若某会话进入生成态，跳过删除，绝不破坏在途生成
+      if (isGenerating(id)) {
+        state.selected.delete(id);
+        continue;
+      }
       state.selectionCount.textContent = TEXT.deletingProgress(index + 1, ids.length);
       const outcome = await requestAction(state, 'delete', { id });
       if (outcome.ok) {

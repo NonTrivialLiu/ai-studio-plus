@@ -1,0 +1,297 @@
+/* ==========================================================================
+   AI Studio Plus - Turn Quick Actions & Recall Confirmation Modal
+   1:1 复刻 Google AI Studio v4 原生按钮、Tooltip 与弹窗规格：
+     - 按钮：32×32px 圆形、18px Material Symbols (wght 300, opsz 30)、--color-v3-text 满对比度
+     - Tooltip：复刻官方 .mdc-tooltip__surface（白底/深底、12px 圆角、8×12px 内边距、轻阴影）
+     - 弹窗：复刻官方 v4 浅雾遮罩、16px 圆角卡片、500 字重标题、32px 矩形圆角按钮
+   ========================================================================== */
+
+/* 自动驱动原生菜单期间静默隐藏 CDK 菜单浮层，避免闪烁 */
+html[data-aip-menu-driver="1"] .cdk-overlay-pane:has(.mat-mdc-menu-panel) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+html[data-aip-feat-turn-actions="0"] .aip-turn-bar,
+html[data-aip-feat-turn-actions="0"] .aip-modal-backdrop,
+html[data-aip-feat-turn-actions="0"] .aip-turn-toast {
+  display: none !important;
+}
+
+.aip-turn-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.aip-user-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-self: flex-end;
+  margin-top: 4px;
+  gap: 4px;
+}
+
+/* 历史 AI 回复没有官方 .turn-footer 时，与官方 .turn-footer 保持一致的 4px 8px 留白与左对齐 */
+.aip-model-bar.is-standalone {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+}
+
+.aip-turn-btn {
+  position: relative;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: var(--color-v3-text, var(--aip-text)) !important;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.aip-turn-btn:hover {
+  background: var(--color-v3-hover, var(--aip-hover)) !important;
+  color: var(--color-v3-text, var(--aip-text)) !important;
+}
+
+.aip-turn-btn.is-copied {
+  color: var(--aip-gen-done) !important;
+}
+
+.aip-turn-btn:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
+.aip-turn-icon {
+  font-size: 18px !important;
+  line-height: 18px !important;
+  font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 30;
+}
+
+/* 1:1 对标官方 .mdc-tooltip__surface 悬停提示，取代生硬的浏览器原生 title */
+.aip-turn-btn[data-aip-tip]::after {
+  content: attr(data-aip-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-2px);
+  z-index: 200;
+  padding: 8px 12px;
+  border: 1px solid var(--color-v3-outline-var, var(--aip-outline));
+  border-radius: 12px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 1px 3px 0 rgba(10, 13, 18, 0.1), 0 1px 2px -1px rgba(10, 13, 18, 0.1);
+  font: 400 12px/16px var(--aip-font);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease 0.18s, transform 0.12s ease 0.18s;
+}
+
+.aip-user-bar .aip-btn-recall[data-aip-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+
+.aip-turn-btn[data-aip-tip]:hover::after,
+.aip-turn-btn[data-aip-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.aip-user-bar .aip-btn-recall[data-aip-tip]:hover::after,
+.aip-user-bar .aip-btn-recall[data-aip-tip]:focus-visible::after {
+  transform: translateY(0);
+}
+
+/* 撤回确认弹窗：对齐 AI Studio v4 官方 Dialog（浅雾遮罩、极简边框、500 字重标题、8px 圆角矩形按钮） */
+.aip-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(252, 252, 252, 0.62);
+  background: light-dark(rgba(252, 252, 252, 0.62), rgba(0, 0, 0, 0.56));
+}
+
+.aip-modal-card {
+  width: min(420px, 100%);
+  padding: 20px 24px 20px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline-solid));
+  border-radius: 16px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 10px 24px -4px var(--aip-shadow-color, rgba(28, 28, 28, 0.14)), 0 4px 8px -4px rgba(28, 28, 28, 0.06);
+  font: 400 13.5px/20px var(--aip-font);
+}
+
+.aip-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.aip-modal-title {
+  margin: 0;
+  font: 500 16px/24px var(--aip-font);
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-v3-text-var, var(--aip-text-var));
+  cursor: pointer;
+}
+
+.aip-modal-close:hover {
+  background: var(--color-v3-hover, var(--aip-hover));
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-close:focus-visible {
+  outline: 2px solid var(--aip-text);
+  outline-offset: -2px;
+}
+
+.aip-modal-desc {
+  margin: 0 0 14px;
+  color: var(--color-v3-text-var, var(--aip-text-var));
+}
+
+.aip-modal-draft-warn {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--aip-danger) 28%, transparent);
+  border-radius: 8px;
+  background: var(--aip-danger-bg);
+  color: var(--aip-danger);
+  font: 500 12px/17px var(--aip-font);
+}
+
+.aip-modal-draft-warn[hidden] {
+  display: none !important;
+}
+
+.aip-modal-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline));
+  border-radius: 10px;
+  background: var(--color-v3-surface, var(--aip-surface));
+  cursor: pointer;
+}
+
+.aip-modal-check-input {
+  margin: 2px 0 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-v3-text, var(--aip-text));
+  flex: none;
+  cursor: pointer;
+}
+
+.aip-modal-check-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.aip-modal-check-title {
+  font: 500 13px/18px var(--aip-font);
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-check-note {
+  font: 400 12px/17px var(--aip-font);
+  color: var(--color-v3-text-var, var(--aip-text-var));
+}
+
+.aip-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.aip-modal-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline-solid));
+  border-radius: 8px;
+  background: var(--color-v3-button-container, var(--aip-container));
+  color: var(--color-v3-text, var(--aip-text));
+  font: 500 13px/18px var(--aip-font);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.aip-modal-btn:hover {
+  background: var(--color-v3-hover, var(--aip-hover));
+}
+
+.aip-modal-btn.is-danger {
+  border-color: color-mix(in srgb, var(--aip-danger) 40%, transparent);
+  background: var(--color-v3-button-container, var(--aip-container));
+  color: var(--aip-danger);
+}
+
+.aip-modal-btn.is-danger:hover {
+  background: var(--aip-danger-bg);
+}
+
+.aip-modal-btn:focus-visible {
+  outline: 2px solid var(--aip-text);
+  outline-offset: 2px;
+}
+
+.aip-turn-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10001;
+  padding: 8px 14px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline));
+  border-radius: 12px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 1px 3px 0 rgba(10, 13, 18, 0.1), 0 1px 2px -1px rgba(10, 13, 18, 0.1);
+  font: 400 12.5px/18px var(--aip-font);
+}
+
+.aip-turn-toast[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-turn-btn,
+  .aip-turn-btn[data-aip-tip]::after,
+  .aip-modal-btn {
+    transition: none;
+  }
+}

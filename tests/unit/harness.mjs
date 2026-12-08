@@ -58,6 +58,7 @@ export function createWorld({ clock = createClock(), href = 'https://aistudio.go
   const mailbox = [];      // 已投递的 { data, origin }
   const queue = [];
   const storage = new Map();
+  const local = new Map();
   let deliveryScheduled = false;
 
   const deliver = () => {
@@ -84,6 +85,14 @@ export function createWorld({ clock = createClock(), href = 'https://aistudio.go
       getItem: key => (storage.has(key) ? storage.get(key) : null),
       setItem: (key, value) => storage.set(key, String(value)),
       removeItem: key => storage.delete(key)
+    },
+    localStorage: {
+      get length() { return local.size; },
+      key: index => Array.from(local.keys())[index] ?? null,
+      getItem: key => (local.has(key) ? local.get(key) : null),
+      setItem: (key, value) => local.set(key, String(value)),
+      removeItem: key => local.delete(key),
+      clear: () => local.clear()
     },
     document: {
       hidden: false,
@@ -141,6 +150,7 @@ export function createWorld({ clock = createClock(), href = 'https://aistudio.go
     global,
     context,
     storage,
+    localStorage: local,
     mailbox,
     clock,
     load(...files) {
@@ -219,6 +229,9 @@ export function installXhr(world) {
     addEventListener(type, handler) {
       (this.handlers[type] ||= new Set()).add(handler);
     }
+    removeEventListener(type, handler) {
+      this.handlers[type]?.delete(handler);
+    }
     reply(status, text = '') {
       this.status = status;
       this.responseText = text;
@@ -286,7 +299,7 @@ export async function setupStack({ fetchResponder = async () => ({ status: 500, 
   const world = createWorld();
   const xhrs = installXhr(world);
   const fetches = installFetch(world, fetchResponder);
-  world.load('protocol.js', 'prompts-parser.js', 'interceptor.js', 'history-store.js');
+  world.load('protocol.js', 'pin-store.js', 'prompts-parser.js', 'generation-tracker.js', 'interceptor.js', 'history-store.js');
   await world.settle();   // 先让启动时的 HELLO 投递完，模拟真实浏览器里"就绪早于首页"的时序
   const protocol = world.window.AIPProtocol;
   return {

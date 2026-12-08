@@ -130,6 +130,11 @@ export class Browser {
   // 新开一个标签页并绑定视口。返回的句柄可以直接执行脚本。
   async newTab({ width = 1280, height = 900 } = {}) {
     const { targetId } = await this.send('Target.createTarget', { url: 'about:blank' });
+    return this.attachTab(targetId, { width, height });
+  }
+
+  // 附着到已存在的标签页 (例如 window.open 新开的同源工作区标签)。
+  async attachTab(targetId, { width = 1280, height = 900 } = {}) {
     const { sessionId } = await this.send('Target.attachToTarget', { targetId, flatten: true });
     const errors = [];
     const offError = this.onEvent(message => {

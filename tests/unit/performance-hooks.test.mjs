@@ -13,6 +13,8 @@ test('performance.css、sidebar.css 与 nav-collapse.css 遵循低开销选择�
   assert.equal(/^\s*\*:/m.test(perfCss), false, '不得对全节点使用 *:not(...) 全局选择器');
   assert.equal(/\*\s*,\s*\*::before/m.test(perfCss), false, '不得对 * 与伪元素全局遍历 backdrop-filter');
   assert.equal(/ms-chat-turn[\s\S]*content-visibility/m.test(perfCss), false, '不在 ms-chat-turn 叠加 content-visibility 以免与站点虚拟滚动冲突');
+  const strippedPerfCss = perfCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/\.mat-expansion-panel[^{]*\{[^}]*background-color/m.test(strippedPerfCss), false, '不强覆 .mat-expansion-panel 背景以免割裂新版代码块底色');
   assert.match(sidebarCss, /\.aip-row\s*\{[^}]*content-visibility:\s*auto;\s*contain-intrinsic-block-size:\s*28px;/s);
   assert.match(navCss, /ms-navbar-v2:has\(>\s*\.nav-content\.collapsed:not\(\.aip-peek\)\)\s*\{[^}]*width:\s*0\s*!important;/s);
 });
@@ -22,7 +24,17 @@ test('main.js 在 document_start 为缺失端点注入去重后的 preconnect �
   const existingPreconnect = {
     rel: 'preconnect',
     href: 'https://apis.google.com/',
-    attributes: {},
+    crossOrigin: 'anonymous',
+    attributes: { crossorigin: 'anonymous' },
+    getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+    setAttribute(k, v) { this.attributes[k] = v; }
+  };
+  const existingAnonApi = {
+    rel: 'preconnect',
+    href: 'https://alkalimakersuite-pa.clients6.google.com/',
+    crossOrigin: 'anonymous',
+    attributes: { crossorigin: 'anonymous' },
+    getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
     setAttribute(k, v) { this.attributes[k] = v; }
   };
   const appended = [];
@@ -41,7 +53,7 @@ test('main.js 在 document_start 为缺失端点注入去重后的 preconnect �
       appendChild(node) { appended.push(node); return node; }
     },
     querySelectorAll(sel) {
-      return sel.includes('preconnect') ? [existingPreconnect] : [];
+      return sel.includes('preconnect') ? [existingPreconnect, existingAnonApi] : [];
     },
     createElement(tag) {
       return { tagName: tag.toUpperCase(), dataset: {}, rel: '', href: '', crossOrigin: '' };
@@ -59,12 +71,13 @@ test('main.js 在 document_start 为缺失端点注入去重后的 preconnect �
 
   const hrefs = appended.map(el => el.href).sort();
   assert.deepStrictEqual(hrefs, [
+    'https://alkalimakersuite-pa.clients6.google.com',
     'https://people-pa.clients6.google.com',
     'https://waa-pa.clients6.google.com'
   ]);
   for (const el of appended) {
     assert.equal(el.rel, 'preconnect');
-    assert.equal(el.crossOrigin, 'anonymous');
+    assert.equal(el.crossOrigin, el.href.includes('alkalimakersuite') ? '' : 'anonymous');
     assert.equal(el.dataset.aipPreconnect, '1');
   }
 });
@@ -170,4 +183,10 @@ test('bubbles.js 屏蔽 model 流式容器、增量处理脏气泡并在正文�
   scrollFn({ target: { closest: sel => sel === '#aip-history' ? {} : null } });
   ctx.AIPBubbles.schedule(turn1);
   assert.equal(rafQueue.length, 1, '侧栏 #aip-history 滚动不推迟气泡刷新');
+
+  // 进入编辑态 (.edit / 移除 .render) 时释放 data-aib-ready 与折叠态
+  turn1.classList = { contains: cls => cls === 'edit' };
+  ctx.AIPBubbles.refresh();
+  assert.equal(turn1.hasAttribute('data-aib-ready'), false, '编辑态释放 data-aib-ready');
+  assert.equal(turn1.hasAttribute('data-aib-collapsed'), false, '编辑态退出折叠');
 });

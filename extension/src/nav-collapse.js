@@ -21,9 +21,11 @@ globalThis.AIPNavCollapse = (() => {
   let width = 240;
   let started = false;
   let syncQueued = false;
+  let syncFrame = 0;
   let pointer = null;
   let hostObserver = null;
   let ancestorObserver = null;
+  let controller = null;
   const contentObserver = new MutationObserver(() => sync());
 
   function isCollapsed() {
@@ -50,6 +52,20 @@ globalThis.AIPNavCollapse = (() => {
       containsPointer(document.querySelector('.aip-menu'));
   }
 
+  function positionPinFallback() {
+    if (!pin || !content) return;
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('anchor-name', '--a')) return;
+    const header = content.querySelector('.navbar-header');
+    const rect = header ? header.getBoundingClientRect() : null;
+    if (rect && rect.height > 0) {
+      pin.style.setProperty('--aip-pin-top', `${Math.round(rect.top + (rect.height - 32) / 2)}px`);
+      pin.style.setProperty('--aip-pin-left', `${Math.max(8, Math.round(rect.right - 32))}px`);
+    } else {
+      pin.style.setProperty('--aip-pin-top', '14px');
+      pin.style.setProperty('--aip-pin-left', `${Math.max(8, Math.round(width - 40))}px`);
+    }
+  }
+
   function setPeek(open) {
     stopTimer();
     const next = open && isCollapsed();
@@ -62,14 +78,21 @@ globalThis.AIPNavCollapse = (() => {
     content.classList.toggle('aip-peek', peek);
     if (peek) {
       enablePreviewInteraction();
-      if (pin && pin.isConnected && !pin.matches(':popover-open')) {
-        try { pin.showPopover(); } catch (_) {}
+      positionPinFallback();
+      if (pin && pin.isConnected) {
+        pin.classList.add('is-open');
+        if (typeof pin.showPopover === 'function') {
+          try { if (!pin.matches(':popover-open')) pin.showPopover(); } catch (_) {}
+        }
       }
     } else {
       if (restoreInert && isCollapsed()) content.inert = true;
       restoreInert = false;
-      if (pin && pin.isConnected && pin.matches(':popover-open')) {
-        try { pin.hidePopover(); } catch (_) {}
+      if (pin && pin.isConnected) {
+        pin.classList.remove('is-open');
+        if (typeof pin.hidePopover === 'function') {
+          try { if (pin.matches(':popover-open')) pin.hidePopover(); } catch (_) {}
+        }
       }
       nav?.style.removeProperty('--aip-collapsed-width');
     }
@@ -106,6 +129,7 @@ globalThis.AIPNavCollapse = (() => {
   }
 
   function sync() {
+    if (!started) return;
     const nextNav = document.querySelector(NAV);
     const nextContent = nextNav?.querySelector(CONTENT);
     if (!nextContent) {
@@ -158,11 +182,12 @@ globalThis.AIPNavCollapse = (() => {
   }
 
   function scheduleSync() {
-    if (syncQueued) return;
+    if (!started || syncQueued) return;
     syncQueued = true;
-    requestAnimationFrame(() => {
+    syncFrame = requestAnimationFrame(() => {
       syncQueued = false;
-      sync();
+      syncFrame = 0;
+      if (started) sync();
     });
   }
 
@@ -248,6 +273,9 @@ globalThis.AIPNavCollapse = (() => {
   function start() {
     if (started) return;
     started = true;
+    controller = new AbortController();
+    const sig = { signal: controller.signal };
+    const sigCap = { signal: controller.signal, capture: true };
     const onWatch = () => {
       if (!content?.isConnected || !pin?.isConnected) {
         if (!nav) scheduleSync();
@@ -258,12 +286,12 @@ globalThis.AIPNavCollapse = (() => {
     ancestorObserver = new MutationObserver(onWatch);
     sync();
     syncWatchScope();
-    document.addEventListener('pointerover', onPointerOver);
-    document.addEventListener('pointerout', onPointerOut);
+    document.addEventListener('pointerover', onPointerOver, sig);
+    document.addEventListener('pointerout', onPointerOut, sig);
     document.addEventListener('pointerdown', event => {
       keyboardFocus = false;
       if (event.target instanceof Element && event.target.closest(OPEN)) stopTimer();
-    }, true);
+    }, sigCap);
     document.addEventListener('pointermove', event => {
       if (event.pointerType === 'touch') return;
       pointer = { x: event.clientX, y: event.clientY };
@@ -275,27 +303,45 @@ globalThis.AIPNavCollapse = (() => {
       }
       if (insidePreview()) stopTimer();
       else if (!timer) laterClose();
-    });
+    }, sig);
     document.addEventListener('click', event => {
       if (!(event.target instanceof Element)) return;
       if (event.target.closest(OPEN)) stopTimer();
       if (event.target.closest(CLOSE) && !peek) suppressed = true;
       if (peek) setTimeout(laterClose, 0);
-    }, true);
+    }, sigCap);
     document.addEventListener('focusin', event => {
       if (!keyboardFocus || !(event.target instanceof Element)) return;
       const trigger = event.target.closest(OPEN);
       if (trigger) scheduleOpen(trigger);
-    });
-    document.addEventListener('focusout', () => { if (peek) setTimeout(laterClose, 0); });
-    window.addEventListener('scroll', () => { if (peek && !insidePreview()) laterClose(); }, true);
+    }, sig);
+    document.addEventListener('focusout', () => { if (peek) setTimeout(laterClose, 0); }, sig);
+    window.addEventListener('scroll', () => { if (peek && !insidePreview()) laterClose(); }, sigCap);
     window.addEventListener('resize', () => {
       if ((!timer && !peek) || space.canPreview('left', width)) return;
       if (!peek) stopTimer();
       else if (!locked() && !nav?.contains(document.activeElement) && document.activeElement !== pin) setPeek(false);
-    });
-    document.addEventListener('keydown', onKey);
+    }, sig);
+    document.addEventListener('keydown', onKey, sig);
   }
 
-  return { start };
+  function stop() {
+    if (!started) return;
+    started = false;
+    if (syncFrame) { cancelAnimationFrame(syncFrame); syncFrame = 0; }
+    syncQueued = false;
+    stopTimer();
+    if (peek) setPeek(false);
+    controller?.abort();
+    controller = null;
+    hostObserver?.disconnect();
+    ancestorObserver?.disconnect();
+    contentObserver.disconnect();
+    hostObserver = ancestorObserver = null;
+    pin?.remove();
+    pin = nav = content = null;
+    suppressed = false;
+  }
+
+  return { start, stop };
 })();

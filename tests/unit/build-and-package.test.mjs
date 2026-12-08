@@ -32,6 +32,12 @@ test('scripts/package.mjs 生成有效归档且仅包含 manifest.json 声明文
 
   const manifest = JSON.parse(readFileSync(join(ROOT, 'extension', 'manifest.json'), 'utf8'));
   const expected = new Set(['manifest.json']);
+  if (manifest.background?.service_worker) expected.add(manifest.background.service_worker);
+  if (manifest.action?.default_popup) {
+    expected.add(manifest.action.default_popup);
+    expected.add('popup.js');
+    expected.add('popup.css');
+  }
   for (const cs of manifest.content_scripts || []) {
     for (const file of [...(cs.js || []), ...(cs.css || [])]) expected.add(file);
   }

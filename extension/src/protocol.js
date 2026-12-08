@@ -15,9 +15,10 @@ globalThis.AIPProtocol = (() => {
   // MAIN → ISOLATED
   const PAGE = 'prompts:page';              // { mode: 'replace' | 'append', items, hasMore, unrecognized, requestId }
   const ERROR = 'prompts:error';            // { code, requestId }
-  const INVALIDATED = 'prompts:invalidated';  // {} 有会话被新建、改名或删除，列表需要重新同步
+  const INVALIDATED = 'prompts:invalidated';  // { reason?, deletedId?, skipRefresh? } 有会话被新建、改名或删除
   const ROUTE = 'route:changed';            // { path }
   const RESULT = 'action:result';           // { requestId, action, ok, code? }  改名 / 复制 / 删除的结果
+  const GENERATION = 'generation:state';    // { phase: 'idle'|'streaming'|'pending-save', promptId, saved?, reason? }
 
   // ISOLATED → MAIN
   const HELLO = 'hello';                    // {} ISOLATED 世界已就绪
@@ -49,7 +50,7 @@ globalThis.AIPProtocol = (() => {
   }
 
   return Object.freeze({
-    PAGE, ERROR, INVALIDATED, ROUTE, RESULT, HELLO, REQUEST, ACTION,
+    PAGE, ERROR, INVALIDATED, ROUTE, RESULT, GENERATION, HELLO, REQUEST, ACTION,
     PAGE_PACING_MS, ID_PATTERN, collapseSpaces, isImeComposing, send, receive
   });
 })();

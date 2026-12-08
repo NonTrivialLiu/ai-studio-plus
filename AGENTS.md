@@ -5,7 +5,7 @@ Google AI Studio 浏览器扩展（Manifest V3，Node >=22，运行时零依赖�
 ## 目录与生成物边界
 
 - **源码入口**：只修改 `extension/src/` 与 `extension/styles/`。
-- **生成产物（勿手改）**：`extension/content.js`、`extension/interceptor.js`、`extension/content.css` 由 `scripts/build.mjs` 拼接生成；修改源码后必须运行 `npm run build`。
+- **生成产物（勿手改）**：`extension/background.js`、`extension/popup.js`、`extension/popup.css`、`extension/content.js`、`extension/interceptor.js`、`extension/content.css` 由 `scripts/build.mjs` 拼接生成；修改源码后必须运行 `npm run build`。
 - **文档入口（One Home per Fact）**：架构与模块边界见 `docs/ARCHITECTURE.md`，安装与功能概览见 `README.md`。
 
 ## 代码、注释与样式规范（`npm run lint` 门禁）
@@ -13,14 +13,14 @@ Google AI Studio 浏览器扩展（Manifest V3，Node >=22，运行时零依赖�
 - **模块边界**：`extension/src/*.js` 为经典 IIFE 脚本，禁止使用 ESM `import`/`export`；单文件不超过 500 行，按职责拆分（`sidebar-*.js` 挂载于临时 `__AIPSidebarParts` 并在 `sidebar.js` 末尾 `delete`）。
 - **全局命名空间**：跨模块暴露统一使用 `globalThis.AIP*`（禁止 `window.AIP*` 或裸全局引用 `AIPSidebarSpace`）；`scripts/*.mjs` 禁止反向导入 `tests/`。
 - **Trusted Types 安全**：站点启用 Trusted Types，严禁 `.innerHTML`、`.outerHTML`、`insertAdjacentHTML`、`document.write`、`eval`、`new Function` 与字符串参数 `setTimeout`；仅允许 DOM API（`createElement` / `textContent`）。
-- **零权限与零调试残留**：禁止调用未在 `extension/manifest.json` 声明的 `chrome.*` API，禁止残留 `console.log`、`debugger` 或本机绝对路径（`/Users/`、`/Volumes/`）。
+- **最小权限与零调试残留**：`extension/manifest.json` 仅允许静默 `storage` 权限（无安装/更新警告，零 `host_permissions`）；内容脚本禁止调用 `chrome.tabs` / `chrome.windows` 等后台 API，极简事件驱动 Service Worker（`extension/src/background.js`）仅允许基于 `sender.tab` 的零额外权限切标签调用（`tabs.get` / `tabs.sendMessage` / `tabs.update` / `windows.update`）；禁止残留 `console.log`、`debugger` 或本机绝对路径（`/Users/`、`/Volumes/`）。
 - **样式规范**：扩展色板、阴影与字体统一定义在 `extension/styles/sidebar.css` 的 `body`（`--aip-*`，必须使用 `light-dark(...)` 兼容深浅色主题）；所有交互控件必须提供 `:focus-visible` 焦点环，危险操作使用 `--aip-danger` / `--aip-danger-bg`；禁止 `@import` 与远程 `url(http...)`。
 - **注释规范**：每个 `extension/src/*.js` 与 `scripts/*.mjs` 顶部必须有 `/** ... */` 中文模块头（标注 `MAIN` 或 `ISOLATED` 世界）；行内注释只写**意图与跨模块不变量**，不写代码复述或推理过程残留。
 
 ## 禁止事项（Hard Stops）
 
 - 禁止手改生成的聚合文件，或在不运行 `npm run build` 的情况下提交源码改动。
-- 禁止引入运行时 npm 依赖、后台 Service Worker 或扩展额外权限。
+- 禁止引入运行时 npm 依赖或扩展额外权限（`permissions` 仅限静默 `storage`，禁止 `host_permissions`）。
 - 禁止编写"走流程"的弱测试：禁止仅靠固定 `sleep()` 赌时序而不等待真实状态条件；禁止断言内部私有变量名；浏览器测试不得放过未捕获页面异常或 Trusted Types 报错。
 
 ## 测试、门禁与 Git Hook（免登录）

@@ -649,3 +649,28 @@ test('历史已到底后，首页内容未变时重新同步不会把 hasMore �
   assert.equal(stack.store.loadMore(), false);
   assert.equal(stack.fetches.length, 2);
 });
+
+test('文件夹切回根目录清空旧 folder，XHR 同名头合并，无关 fetch 不触碰 headers 迭代器', async () => {
+  const stack = await setupStack({
+    fetchResponder: async () => ({ status: 200, text: page([]) })
+  });
+  appList(stack.world, { body: '[50, null, "folder-1"]' }).reply(200, page([recordOf('a', 'A', 10)], 'tok-f'));
+  await stack.world.settle();
+  const rootXhr = new stack.world.window.XMLHttpRequest();
+  rootXhr.open('POST', LIST);
+  rootXhr.setRequestHeader('X-Demo', 'one');
+  rootXhr.setRequestHeader('X-Demo', 'two');
+  rootXhr.send('[20]');
+  rootXhr.reply(200, page([recordOf('b', 'B', 11)], 'tok-root'));
+  await stack.world.settle();
+  stack.send(stack.protocol.REQUEST, { kind: 'next', requestId: 'n-root' });
+  await stack.world.settle();
+  assert.deepStrictEqual(JSON.parse(stack.fetches.at(-1).body), [20, 'tok-root']);
+  assert.equal(stack.fetches.at(-1).headers['x-demo'], 'one, two');
+
+  // 无关 URL 的一次性 headers 迭代器不被扩展提前耗尽
+  let iterated = 0;
+  const oneShot = { *[Symbol.iterator]() { iterated += 1; yield ['X-One', '1']; } };
+  await stack.world.window.fetch('https://example.invalid/other', { headers: oneShot });
+  assert.equal(iterated, 1, '非 MakerSuite fetch 透传原参数，不提前构造 new Headers');
+});

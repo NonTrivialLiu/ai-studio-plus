@@ -29,8 +29,41 @@ body {
   --aip-panel: var(--color-v3-surface, var(--color-v3-surface-container, light-dark(#ffffff, #202124)));
   --aip-danger: light-dark(#b3261e, #f28b82);
   --aip-danger-bg: light-dark(rgba(179, 38, 30, 0.08), rgba(242, 139, 130, 0.14));
-  --aip-shadow: light-dark(0 4px 12px rgba(0, 0, 0, 0.08), 0 6px 18px rgba(0, 0, 0, 0.45));
+  --aip-gen-active: light-dark(#1a73e8, #8ab4f8);
+  --aip-gen-saving: light-dark(#d97706, #fdd663);
+  --aip-gen-done: light-dark(#188038, #81c995);
+  --aip-shadow-color: light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.45));
+  --aip-shadow: 0 4px 14px var(--aip-shadow-color);
   --aip-font: Inter, system-ui, sans-serif;
+}
+
+@supports not (color: light-dark(white, black)) {
+  body {
+    --aip-text: var(--color-v3-text, #1b1b1e);
+    --aip-text-var: var(--color-v3-text-var, #565b61);
+    --aip-text-disable: var(--color-v3-text-disable, #85898e);
+    --aip-hover: var(--color-nav-item-hover, #efefef);
+    --aip-active: var(--color-nav-item-active, #ececef);
+    --aip-outline: var(--color-v3-outline-var, rgba(215, 216, 218, 0.5));
+    --aip-outline-solid: var(--color-v3-outline, #d7d8da);
+    --aip-container: var(--color-v3-button-container, #ffffff);
+    --aip-container-hover: var(--color-v3-hover, #f4f5f5);
+    --aip-surface: var(--color-v3-surface-left-nav, #fafafa);
+    --aip-panel: var(--color-v3-surface, var(--color-v3-surface-container, #ffffff));
+    --aip-danger: #b3261e;
+    --aip-danger-bg: rgba(179, 38, 30, 0.08);
+    --aip-gen-active: #1a73e8;
+    --aip-gen-saving: #d97706;
+    --aip-gen-done: #188038;
+    --aip-shadow-color: rgba(0, 0, 0, 0.12);
+  }
+}
+
+/* 对齐 v4 侧栏色阶：深色模式下官方 hover 与 active 同为 #2a2a2a，悬停改用轻透明层以拉开层次 */
+ms-navbar-v2.v4-nav {
+  --aip-hover: light-dark(var(--color-nav-item-hover, #efefef), rgba(255, 255, 255, 0.06));
+  --aip-active: light-dark(var(--color-nav-item-active, #ececef), var(--v4-nav-surface-highest, #2a2a2a));
+  --aip-container: light-dark(var(--color-v3-button-container, #ffffff), var(--v4-nav-surface-container, #1f1f1f));
 }
 
 ms-nav-items-main-v2:has(> .aip-history) {
@@ -309,7 +342,101 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   margin-top: 8px;
 }
 
-/* 会话行：黑白灰的文字 (官方导航项的次级文字色)，不是链接蓝。
+.aip-group[data-group="pinned"]:has(+ .aip-group:not([hidden])),
+.aip-active-group:has(+ .aip-group:not([hidden])) {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--aip-outline);
+}
+
+.aip-group[data-group="pinned"] + .aip-group,
+.aip-active-group + .aip-group {
+  margin-top: 6px;
+}
+
+/* 并发进行中 (Running) 独立按钮行：隔离历史行菜单/多选，复用深浅色变量与焦点环 */
+.aip-active-row {
+  display: flex;
+  flex: none;
+  min-width: 0;
+}
+
+.aip-active-btn {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 28px !important;
+  padding: 0 8px !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  color: var(--aip-text-var) !important;
+  font: 400 14px/20px var(--aip-font) !important;
+  letter-spacing: -0.006em;
+  text-align: left !important;
+  cursor: pointer;
+}
+
+.aip-active-btn:hover {
+  background: var(--aip-hover) !important;
+  color: var(--aip-text) !important;
+}
+
+.aip-active-row.is-current .aip-active-btn {
+  background: var(--aip-active) !important;
+  color: var(--aip-text) !important;
+  font-weight: 500 !important;
+  cursor: default;
+}
+
+.aip-active-btn:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
+.aip-active-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aip-gen-active);
+  animation: aip-gen-pulse 1.4s ease-in-out infinite;
+}
+
+.aip-active-row[data-phase="pending-save"] .aip-active-dot {
+  background: var(--aip-gen-saving);
+}
+
+.aip-active-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aip-active-here {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--aip-hover);
+  color: var(--aip-text-var);
+  font: 500 11px/16px var(--aip-font);
+}
+
+.aip-active-here[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-active-dot {
+    animation: none;
+  }
+}
+
+/* 会话行：对齐官方 v4 侧栏字重与字距 (常态 400、激活 500)。
    --aip-row-bg 同时是行和行尾三点的底色，三点压住标题末尾时不露馅。 */
 .aip-row {
   --aip-row-bg: transparent;
@@ -323,7 +450,8 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   border: 0 !important;
   border-radius: 10px !important;
   background: var(--aip-row-bg) !important;
-  font: 500 14px/20px var(--aip-font) !important;
+  font: 400 14px/20px var(--aip-font) !important;
+  letter-spacing: -0.006em;
   content-visibility: auto;
   contain-intrinsic-block-size: 28px;
 }
@@ -336,6 +464,7 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 
 .aip-row.is-active {
   --aip-row-bg: var(--aip-active);
+  font-weight: 500 !important;
 }
 
 .aip-row.is-pressing {
@@ -421,6 +550,12 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
     opacity: 0.72;
     pointer-events: auto;
   }
+  .aip-row[data-gen] .aip-row-title {
+    padding-right: 40px;
+  }
+  .aip-row[data-gen]::after {
+    right: 36px;
+  }
 }
 
 .aip-row-menu:hover,
@@ -431,6 +566,54 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 
 .aip-row.is-editing .aip-row-menu {
   display: none !important;
+}
+
+/* 跨标签生成中 / 待落盘 / 已完成状态点：紧贴右缘，悬停展开三点菜单或多选时自动让位 */
+.aip-row[data-gen] .aip-row-title {
+  padding-right: 14px;
+}
+
+.aip-row[data-gen]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.aip-row[data-gen="streaming"]::after {
+  background: var(--aip-gen-active);
+  animation: aip-gen-pulse 1.4s ease-in-out infinite;
+}
+
+.aip-row[data-gen="pending-save"]::after {
+  background: var(--aip-gen-saving);
+  animation: aip-gen-pulse 1.1s ease-in-out infinite;
+}
+
+.aip-row[data-gen="done"]::after {
+  background: var(--aip-gen-done);
+}
+
+.aip-row:hover::after,
+.aip-row:focus-within::after,
+.aip-row.is-editing::after,
+.aip-row:has(.aip-row-menu[aria-expanded="true"])::after,
+.aip-history.is-selecting .aip-row::after {
+  opacity: 0;
+}
+
+@keyframes aip-gen-pulse {
+  0%, 100% { transform: translateY(-50%) scale(1); opacity: 1; }
+  50% { transform: translateY(-50%) scale(1.4); opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-row[data-gen]::after { animation: none; }
 }
 
 .aip-row:hover .aip-row-title,
@@ -605,6 +788,42 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   color: var(--aip-danger);
 }
 
+.aip-notice.is-interactive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.aip-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aip-notice-action {
+  flex: none !important;
+  height: 22px !important;
+  padding: 0 8px !important;
+  border: 1px solid var(--aip-outline-solid) !important;
+  border-radius: 6px !important;
+  background: var(--aip-container) !important;
+  color: var(--aip-text) !important;
+  font: 500 12px/18px var(--aip-font) !important;
+  cursor: pointer;
+}
+
+.aip-notice-action:hover {
+  background: var(--aip-hover) !important;
+}
+
+.aip-notice-action:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
 .aip-notice[hidden] {
   display: none !important;
 }
@@ -624,7 +843,8 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   border-radius: 12px !important;
   background: transparent !important;
   color: var(--aip-text-var) !important;
-  font: 500 14px/21px var(--aip-font) !important;
+  font: 400 12px/20px var(--aip-font) !important;
+  letter-spacing: -0.015em;
   text-align: left !important;
   cursor: pointer;
 }
@@ -637,6 +857,7 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 .aip-drawer[aria-expanded="true"] {
   background: var(--aip-active) !important;
   color: var(--aip-text) !important;
+  font-weight: 500 !important;
 }
 
 .aip-drawer-label {
@@ -686,8 +907,14 @@ ms-nav-items-main-v2.aip-drawer-open > .aip-drawer-item.aip-drawer-title {
   padding: 0 8px;
   border-radius: 12px;
   color: var(--aip-text-var) !important;
-  font: 500 14px/21px var(--aip-font);
+  font: 400 14px/21px var(--aip-font);
+  letter-spacing: -0.006em;
   text-decoration: none !important;
+}
+
+.aip-drawer-history[aria-current="page"] {
+  color: var(--aip-text) !important;
+  font-weight: 500;
 }
 
 .aip-drawer-history:hover {
@@ -864,7 +1091,7 @@ ms-navbar-v2 .nav-content:not(.expanded) .aip-drawer {
   display: none !important;
 }
 
-/* 12. 隐藏侧栏底部的升级推广卡片 */
-ms-navbar-v2 ms-navbar-promo-card {
+/* 12. 隐藏侧栏底部的升级推广卡片（仅侧栏开启时生效，关闭后完整恢复原生 DOM） */
+html[data-aip-feat-sidebar="1"] ms-navbar-v2 ms-navbar-promo-card {
   display: none !important;
 }

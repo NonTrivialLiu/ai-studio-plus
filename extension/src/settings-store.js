@@ -1,0 +1,196 @@
+/**
+ * AI Studio Plus - Feature Settings Store & DOM Gate Controller
+ * ISOLATED 世界与 Popup 弹窗共用：
+ *   1. 统一维护所有功能模块的开关默认值与 chrome.storage.local 持久化；
+ *   2. 在内容脚本中通过 html[data-aip-feat-*="1"] 实时门控 CSS 规则，并通过 localStorage 布尔镜像消除 document_start 闪烁；
+ *   3. 监听 chrome.storage.onChanged 实现弹窗切换开关后的零刷新即时启停与彻底卸载。
+ */
+globalThis.AIPSettings = (() => {
+  const STORAGE_KEY = 'aip_settings_v1';
+  const CACHE_KEY = 'aistudio-plus:feat-cache:v1';
+  const VALID_LOCALES = new Set(['auto', 'zh', 'en']);
+  const DEFAULTS = Object.freeze({
+    enabled: true,
+    locale: 'auto',
+    sidebar: true,
+    navCollapse: true,
+    runSettingsPeek: true,
+    generationGuard: true,
+    bubbles: true,
+    turnActions: true,
+    performance: true
+  });
+  const DOM_FLAGS = Object.freeze({
+    sidebar: 'data-aip-feat-sidebar',
+    navCollapse: 'data-aip-feat-nav-collapse',
+    runSettingsPeek: 'data-aip-feat-run-peek',
+    bubbles: 'data-aip-feat-bubbles',
+    turnActions: 'data-aip-feat-turn-actions',
+    performance: 'data-aip-feat-perf'
+  });
+  const KEYS = Object.keys(DEFAULTS);
+
+  const listeners = new Set();
+  let current = Object.assign({}, DEFAULTS);
+  let initialized = false;
+  let hydrated = false;
+  let storageListenerBound = false;
+  let rev = 0;
+  let lastWriteOk = true;
+
+  function normalize(raw) {
+    const out = Object.assign({}, DEFAULTS);
+    if (!raw || typeof raw !== 'object') return out;
+    for (const key of KEYS) {
+      if (key === 'locale') {
+        if (typeof raw.locale === 'string' && VALID_LOCALES.has(raw.locale)) out.locale = raw.locale;
+      } else if (typeof raw[key] === 'boolean') {
+        out[key] = raw[key];
+      }
+    }
+    return out;
+  }
+
+  function resolveLocale(state = current) {
+    if (state.locale === 'zh' || state.locale === 'en') return state.locale;
+    try { return String(navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en'; }
+    catch (_) { return 'en'; }
+  }
+
+  function sameState(a, b) {
+    return KEYS.every(k => a[k] === b[k]);
+  }
+
+  function isContentContext() {
+    try {
+      return typeof location !== 'undefined' && /^(https?|file):$/.test(location.protocol);
+    } catch (_) { return false; }
+  }
+
+  function writeLocalCache(state) {
+    if (!isContentContext()) return;
+    try { globalThis.localStorage?.setItem(CACHE_KEY, JSON.stringify(state)); } catch (_) {}
+  }
+
+  function applyDomFlags(state) {
+    if (!isContentContext() || typeof document === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    root.setAttribute('data-aip-master', state.enabled ? '1' : '0');
+    for (const [key, attr] of Object.entries(DOM_FLAGS)) {
+      root.setAttribute(attr, state.enabled && state[key] ? '1' : '0');
+    }
+  }
+
+  function notify() {
+    const snap = Object.assign({}, current);
+    listeners.forEach(fn => { try { fn(snap); } catch (_) {} });
+  }
+
+  function commit(next, persistCache = true) {
+    const normalized = normalize(next);
+    const changed = !sameState(current, normalized);
+    rev += 1;
+    current = normalized;
+    if (persistCache) writeLocalCache(current);
+    applyDomFlags(current);
+    if (changed) notify();
+    return Object.assign({}, current);
+  }
+
+  function storageLocal() {
+    return globalThis.chrome?.storage?.local || null;
+  }
+
+  function readStorage() {
+    const area = storageLocal();
+    if (!area || typeof area.get !== 'function') return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        const ret = area.get(STORAGE_KEY, res => {
+          resolve(globalThis.chrome?.runtime?.lastError ? null : (res && res[STORAGE_KEY]) || null);
+        });
+        if (ret && typeof ret.then === 'function') {
+          ret.then(res => resolve((res && res[STORAGE_KEY]) || null), () => resolve(null));
+        }
+      } catch (_) { resolve(null); }
+    });
+  }
+
+  function writeStorage(state) {
+    const area = storageLocal();
+    if (!area || typeof area.set !== 'function') return Promise.resolve(false);
+    return new Promise(resolve => {
+      try {
+        const payload = { [STORAGE_KEY]: state };
+        const ret = area.set(payload, () => resolve(!globalThis.chrome?.runtime?.lastError));
+        if (ret && typeof ret.then === 'function') ret.then(() => resolve(true), () => resolve(false));
+      } catch (_) { resolve(false); }
+    });
+  }
+
+  function bindStorageChanges() {
+    if (storageListenerBound) return;
+    const onChanged = globalThis.chrome?.storage?.onChanged;
+    if (!onChanged || typeof onChanged.addListener !== 'function') return;
+    storageListenerBound = true;
+    onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local' || !changes || !changes[STORAGE_KEY]) return;
+      commit(changes[STORAGE_KEY].newValue || DEFAULTS, true);
+    });
+  }
+
+  function init() {
+    if (!initialized) {
+      initialized = true;
+      bindStorageChanges();
+      if (!storageLocal()) {
+        hydrated = true;
+        applyDomFlags(current);
+        return Promise.resolve(Object.assign({}, current));
+      }
+    }
+    const startRev = rev;
+    return readStorage().then(stored => {
+      hydrated = true;
+      if (rev === startRev) {
+        if (stored) commit(stored, true);
+        else { writeLocalCache(current); applyDomFlags(current); }
+      }
+      return Object.assign({}, current);
+    });
+  }
+
+  async function update(patch) {
+    const prev = Object.assign({}, current);
+    const next = normalize(Object.assign({}, current, patch || null));
+    commit(next, true);
+    const ok = await writeStorage(next);
+    lastWriteOk = ok;
+    if (!ok) commit(prev, true);
+    return Object.assign({}, current);
+  }
+
+  function reset() {
+    return update(DEFAULTS);
+  }
+
+  function get() {
+    return Object.assign({}, current);
+  }
+
+  function isEnabled(key) {
+    if (!current.enabled) return false;
+    return key === 'enabled' ? true : !!current[key];
+  }
+
+  function subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  return {
+    STORAGE_KEY, CACHE_KEY, DEFAULTS, DOM_FLAGS, init, get, isEnabled, resolveLocale, update, reset, subscribe, applyDomFlags,
+    isHydrated: () => hydrated,
+    wasWriteOk: () => lastWriteOk
+  };
+})();

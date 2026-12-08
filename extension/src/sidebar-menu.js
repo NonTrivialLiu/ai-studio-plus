@@ -21,7 +21,11 @@ globalThis.__AIPSidebarParts.createMenu = function createMenu(ctx) {
     const panel = element('div', 'aip-menu');
     panel.setAttribute('role', 'menu');
     panel.setAttribute('aria-label', TEXT.menu);
-    for (const item of MENU) {
+    const pinned = store.isPinned(row.dataset.id);
+    for (const base of MENU) {
+      const item = base.action === 'pin' && pinned
+        ? { action: 'unpin', label: TEXT.unpin, icon: 'keep_off' }
+        : base;
       const entry = element('button', 'aip-menu-item');
       entry.type = 'button';
       entry.tabIndex = -1;               // 菜单内用方向键移动，见下面的 keydown
@@ -114,9 +118,24 @@ globalThis.__AIPSidebarParts.createMenu = function createMenu(ctx) {
     const { id, row, title } = menu;
     closeMenu();                         // 焦点回到行尾的三点按钮
     if (action === 'rename') return ctx.edit.startEdit(row, true);
+    if (action === 'pin' || action === 'unpin') {
+      state.anchorSkipId = id;
+      if (action === 'pin') {
+        const outcome = store.pin(id);
+        if (!outcome.ok) {
+          const limit = globalThis.AIPPinStore ? globalThis.AIPPinStore.PIN_LIMIT : 50;
+          return ctx.notice(outcome.reason === 'limit' ? TEXT.pinLimit(limit) : TEXT.pinFailed, 'error');
+        }
+        return ctx.notice(TEXT.pinned, 'ok');
+      }
+      store.unpin(id);
+      return ctx.notice(TEXT.unpinned, 'ok');
+    }
     if (action === 'share') return shareChat(row);
     if (action === 'select') return ctx.selection.enterSelection(id);
     if (action !== 'copy' && action !== 'delete') return;
+    const genStatus = action === 'delete' && globalThis.AIPGenerationGuard ? globalThis.AIPGenerationGuard.statusOf(id) : null;
+    if (genStatus === 'streaming' || genStatus === 'pending-save') return ctx.notice('Wait for generation to finish before deleting', 'ok');
     if (state.busy) return ctx.notice(TEXT.busy, 'error');
     state.busy = true;
     const outcome = action === 'copy'
@@ -140,6 +159,9 @@ globalThis.__AIPSidebarParts.createMenu = function createMenu(ctx) {
 
   // 复用 History 中目标会话的分享入口，打开 Google Drive 的共享对话框。
   async function shareChat(row) {
+    if (globalThis.AIPGenerationGuard?.isLocalBusy()) {
+      return ctx.notice('Wait for generation to finish before sharing', 'error');
+    }
     const id = row.dataset.id;
     navigate('/library');
     const deadline = Date.now() + SHARE_WAIT_MS;

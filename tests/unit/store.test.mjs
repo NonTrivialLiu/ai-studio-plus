@@ -9,11 +9,12 @@ const DAY = 86400000;
 const at = (daysAgo, hour = 12, minute = 0) => new Date(2026, 10, 24 - daysAgo, hour, minute, 0).getTime();
 const item = (id, updatedAt, title = `Title ${id}`) => ({ id, title, updatedAt });
 
-// 只加载协议与仓库：数据由测试直接推送，模拟拦截器。
-async function setup({ storage } = {}) {
+// 只加载协议、置顶存储与仓库：数据由测试直接推送，模拟拦截器。
+async function setup({ storage, localStorage } = {}) {
   const world = createWorld({ clock: createClock(NOW) });
   if (storage) for (const [key, value] of storage) world.storage.set(key, value);
-  world.load('protocol.js', 'history-store.js');
+  if (localStorage) for (const [key, value] of localStorage) world.localStorage.set(key, value);
+  world.load('protocol.js', 'pin-store.js', 'history-store.js');
   await world.settle();
   const protocol = world.window.AIPProtocol;
   return {
@@ -339,4 +340,127 @@ test('subscribe 立即回调一次，退订后不再通知', async () => {
   stop();
   await page({ mode: 'append', items: [item('b', at(3))] });
   assert.deepStrictEqual(seen, [0, 1]);
+});
+
+test('置顶分组：置顶项位于 Today 之上、按 updatedAt 降序、不重复出现且参与搜索过滤', async () => {
+  const { store, page, groups, world } = await setup();
+  await page({
+    mode: 'replace',
+    items: [
+      item('new1', at(0, 11), 'Alpha Chat'),
+      item('mid1', at(2, 10), 'Beta Guide'),
+      item('old1', at(45, 9), 'Alpha Archive')
+    ],
+    hasMore: false
+  });
+  assert.deepStrictEqual(plain(store.pin('old1')), { ok: true, changed: true });
+  assert.deepStrictEqual(plain(store.pin('mid1')), { ok: true, changed: true });
+  assert.equal(store.isPinned('old1'), true);
+  assert.equal(store.isPinned('new1'), false);
+  assert.deepStrictEqual(groups(), [
+    ['Pinned', ['mid1', 'old1']],
+    ['Today', ['new1']]
+  ], '置顶组按 updatedAt 降序并从原时间组移除');
+
+  store.setQuery('alpha');
+  assert.deepStrictEqual(groups(), [
+    ['Pinned', ['old1']],
+    ['Today', ['new1']]
+  ], '搜索过滤同时作用于置顶组与普通时间组');
+
+  store.setQuery('');
+  assert.equal(store.unpin('mid1'), true);
+  assert.deepStrictEqual(groups(), [
+    ['Pinned', ['old1']],
+    ['Today', ['new1']],
+    ['Previous 7 days', ['mid1']]
+  ], '取消置顶后平滑落回原时间组');
+
+  const saved = JSON.parse(world.localStorage.get('aistudio-plus:pins:v1'));
+  assert.deepStrictEqual(saved.items.map(entry => entry.id), ['old1']);
+});
+
+test('置顶冷启动跨页兜底：旧会话置顶刷新后立即可见、首页缺席或解析失败不误清空持久置顶', async () => {
+  const persisted = JSON.stringify({
+    v: 1,
+    items: [
+      { id: 'ancient', title: 'Old Spec', updatedAt: at(90), pinnedAt: NOW - 5000 },
+      { id: 'recentPin', title: 'Recent Pin', updatedAt: at(0, 11), pinnedAt: NOW - 1000 }
+    ]
+  });
+  const { store, page, groups, world } = await setup({
+    localStorage: [['aistudio-plus:pins:v1', persisted]]
+  });
+  assert.deepStrictEqual(groups(), [['Pinned', ['recentPin', 'ancient']]], '冷启动先从 localStorage 同步呈现');
+  assert.equal(store.getView().live, false, '尚未收到真实首页前仍标记为未同步');
+
+  // 首页解析全部失败 (unrecognized > 0 且 items 为空) 不得清空持久化置顶
+  await page({ mode: 'replace', items: [], unrecognized: 5, hasMore: false });
+  assert.equal(store.getView().error?.code, 'unrecognized');
+  assert.equal(store.isPinned('ancient'), true);
+  assert.equal(store.isPinned('recentPin'), true);
+
+  // 首页正常对账保留持久化置顶，仅由显式取消或确认删除清理
+  await page({
+    mode: 'replace',
+    items: [item('fresh', at(0, 12)), item('floorItem', at(2, 10))],
+    hasMore: true
+  });
+  assert.deepStrictEqual(groups(), [
+    ['Pinned', ['recentPin', 'ancient']],
+    ['Today', ['fresh']],
+    ['Previous 7 days', ['floorItem']]
+  ]);
+
+  // 跨标签并发置顶（未收到 storage 事件前另一标签已写入 localStorage）写入前先合并，不互相覆盖
+  world.localStorage.set('aistudio-plus:pins:v1', JSON.stringify({
+    v: 1,
+    items: [
+      { id: 'ancient', title: 'Old Spec', updatedAt: at(90), pinnedAt: NOW - 5000 },
+      { id: 'recentPin', title: 'Recent Pin', updatedAt: at(0, 11), pinnedAt: NOW - 1000 },
+      { id: 'otherTabPin', title: 'From Tab B', updatedAt: at(3), pinnedAt: NOW }
+    ]
+  }));
+  assert.equal(store.pin('fresh').ok, true);
+  const merged = JSON.parse(world.localStorage.get('aistudio-plus:pins:v1')).items.map(e => e.id);
+  assert.ok(merged.includes('otherTabPin') && merged.includes('fresh'), '双标签并发置顶合并保留');
+
+  // 跨页旧置顶不写入 sessionStorage 短期缓存；本页取消置顶后落回 Earlier
+  await world.clock.tick(500);
+  const cached = JSON.parse(world.storage.get('aistudio-plus:history:v1'));
+  assert.deepStrictEqual(cached.items.map(entry => entry.id), ['fresh', 'floorItem']);
+  assert.equal(store.unpin('ancient'), true);
+  assert.deepStrictEqual(groups().at(-1), ['Earlier', ['ancient']]);
+});
+
+test('置顶元数据同步、删除清理、上限 50、跨标签 storage 同步与存储异常降级', async () => {
+  const { store, page, protocol, groups, world } = await setup();
+  const batch = Array.from({ length: 52 }, (_, i) => item(`p${i}`, at(0, 10, 59 - i), `Chat ${i}`));
+  await page({ mode: 'replace', items: batch, hasMore: false });
+
+  for (let i = 0; i < 50; i++) assert.equal(store.pin(`p${i}`).ok, true);
+  assert.deepStrictEqual(plain(store.pin('p50')), { ok: false, reason: 'limit' }, '超过 50 条返回 limit');
+
+  assert.equal(store.rename('p0', 'Renamed P0'), true);
+  const savedAfterRename = JSON.parse(world.localStorage.get('aistudio-plus:pins:v1'));
+  assert.equal(savedAfterRename.items.find(entry => entry.id === 'p0').title, 'Renamed P0');
+
+  // 宿主页面 DeletePrompt 通知附带 deletedId 时同步清理置顶（普通项留待首页权威对账）
+  protocol.send(protocol.INVALIDATED, { reason: 'delete', deletedId: 'p1', skipRefresh: true });
+  await world.settle();
+  assert.equal(store.isPinned('p1'), false);
+
+  // 跨标签页 storage 事件同步
+  world.localStorage.set('aistudio-plus:pins:v1', JSON.stringify({
+    v: 1,
+    items: [{ id: 'extPin', title: 'From Other Tab', updatedAt: at(10), pinnedAt: NOW }]
+  }));
+  world.window.dispatch('storage', { key: 'aistudio-plus:pins:v1', storageArea: world.window.localStorage });
+  assert.equal(store.isPinned('extPin'), true);
+  assert.deepStrictEqual(groups()[0], ['Pinned', ['extPin']]);
+
+  // localStorage 写入抛错时安全降级不留脏状态
+  world.window.localStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  assert.deepStrictEqual(plain(store.pin('p50')), { ok: false, reason: 'storage' });
+  assert.equal(store.isPinned('p50'), false);
 });

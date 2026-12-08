@@ -23,7 +23,10 @@ const FORBIDDEN_TT_PATTERNS = [
   { name: 'eval()', regex: /\beval\s*\(/ },
   { name: 'new Function', regex: /\bnew\s+Function\b/ }
 ];
-const FORBIDDEN_CHROME_APIS = /\bchrome\.(storage|tabs|cookies|scripting|webRequest|bookmarks|history|downloads)\b/;
+const FORBIDDEN_CHROME_APIS = /\bchrome\.(cookies|scripting|webRequest|bookmarks|history|downloads)\b/;
+const FORBIDDEN_CONTENT_TABS = /\bchrome\.(tabs|windows)\b/;
+const FORBIDDEN_SW_TABS_PRIVILEGED = /\bchrome\.tabs\.(query|create|remove|executeScript|captureVisibleTab|insertCSS)\b/;
+const ALLOWED_PERMISSIONS = new Set(['storage']);
 const MACHINE_PATH_PATTERN = /(?:\/Users\/|\/Volumes\/|[A-Za-z]:\\\\)/;
 
 const errors = [];
@@ -121,6 +124,22 @@ function checkJsonFiles() {
   }
   checkManifestLocales(manifest);
   const expectedFiles = new Set();
+  for (const perm of manifest.permissions || []) {
+    if (!ALLOWED_PERMISSIONS.has(perm)) {
+      fail('extension/manifest.json', `禁止声明非静默权限 ${perm}（仅允许 storage）。`);
+    }
+  }
+  for (const field of ['host_permissions', 'optional_permissions', 'optional_host_permissions']) {
+    if (manifest[field] && manifest[field].length) {
+      fail('extension/manifest.json', `禁止声明 ${field}。`);
+    }
+  }
+  if (manifest.background?.service_worker) expectedFiles.add(manifest.background.service_worker);
+  if (manifest.action?.default_popup) {
+    expectedFiles.add(manifest.action.default_popup);
+    expectedFiles.add('popup.js');
+    expectedFiles.add('popup.css');
+  }
   for (const cs of manifest.content_scripts || []) {
     for (const f of [...(cs.js || []), ...(cs.css || [])]) expectedFiles.add(f);
   }
@@ -200,6 +219,13 @@ function checkExtensionSources() {
     }
     if (FORBIDDEN_CHROME_APIS.test(code)) {
       fail(rel, '禁止调用未在 manifest.json 声明权限的 chrome.* API。');
+    }
+    if (rel === 'extension/src/background.js') {
+      if (FORBIDDEN_SW_TABS_PRIVILEGED.test(code)) {
+        fail(rel, '零权限 Service Worker 禁止调用需要 tabs 权限或越权操作的 chrome.tabs.* API。');
+      }
+    } else if (FORBIDDEN_CONTENT_TABS.test(code)) {
+      fail(rel, '内容脚本禁止直接调用 chrome.tabs / chrome.windows。');
     }
     if (/\bwindow\.AIP\w*/.test(code)) {
       fail(rel, '请统一使用 globalThis.AIP* 代替 window.AIP*。');

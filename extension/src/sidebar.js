@@ -7,6 +7,7 @@
 globalThis.AIPSidebarUI = (() => {
   const store = globalThis.AIPHistoryStore;
   const protocol = globalThis.AIPProtocol;
+  const guard = globalThis.AIPGenerationGuard || null;
   const parts = globalThis.__AIPSidebarParts;
   const {
     NAV, LIST, PAGE_PACING_MS, PREFETCH_PX, SEARCH_DEBOUNCE_MS, NATIVE_ITEM, FOREIGN, TEXT,
@@ -20,14 +21,17 @@ globalThis.AIPSidebarUI = (() => {
     notice: null, status: null, spinner: null, statusText: null, retry: null, handle: null, chevron: null,
     historyLink: null, open: false, rows: new Map(), groups: new Map(), marks: new WeakMap(), tick: 0,
     view: null, nearEnd: true, activeId: undefined, statusKind: '', revealed: false, edit: null, menu: null,
-    busy: false, selecting: false, selected: new Set(), uncertain: new Set(), gesture: null,
+    busy: false, selecting: false, selected: new Set(), uncertain: new Set(), gesture: null, anchorSkipId: null,
     suppressClick: null, batchDialog: null, observer: null, ancestorObserver: null, io: null,
     frame: 0, searchTimer: 0, paceTimer: 0, noticeTimer: 0, actionSeq: 0, listening: false
   };
 
-  const ctx = { state, store, syncRow, notice: (text, kind) => showNotice(state, text, kind) };
-  Object.assign(ctx, { edit: parts.createEdit(ctx), selection: parts.createSelection(ctx), menu: parts.createMenu(ctx) });
-  const { edit, selection, menu } = ctx;
+  const ctx = { state, store, syncRow, reconcile: () => state.view && reconcile(state.view), notice: (text, kind) => showNotice(state, text, kind) };
+  Object.assign(ctx, {
+    active: parts.createActive(ctx), edit: parts.createEdit(ctx),
+    selection: parts.createSelection(ctx), menu: parts.createMenu(ctx)
+  });
+  const { active, edit, selection, menu } = ctx;
   delete globalThis.__AIPSidebarParts;
 
   const on = (target, map, opts) => {
@@ -38,6 +42,7 @@ globalThis.AIPSidebarUI = (() => {
   // 1. 挂载与全局监听 ---------------------------------------------------------------------------
 
   function mount() {
+    state.unmounted = false;
     if (state.root && state.root.isConnected) return true;
     const nav = document.querySelector(NAV), list = nav && nav.querySelector(LIST);
     if (!list) { syncWatchScope(); return false; }
@@ -48,6 +53,7 @@ globalThis.AIPSidebarUI = (() => {
       nav, list, historyLink: null, rows: new Map(), groups: new Map(), marks: new WeakMap(),
       activeId: undefined, nearEnd: true, revealed: false, edit: null
     });
+    active.reset();
     styleNewChat(list);
     buildRoot();
     state.input.value = searchValue;
@@ -61,18 +67,24 @@ globalThis.AIPSidebarUI = (() => {
     syncWatchScope();
     if (!state.listening) {
       state.listening = true;
-      store.subscribe(render);
-      protocol.receive(protocol.ROUTE, onRoute);
+      state.globalCtrl = new AbortController();
+      const sig = { signal: state.globalCtrl.signal };
+      const sigCap = { signal: state.globalCtrl.signal, capture: true };
+      state.unsubs = [
+        store.subscribe(render),
+        guard ? guard.subscribe(onGenerationEvent) : null,
+        protocol.receive(protocol.ROUTE, onRoute)
+      ].filter(Boolean);
       on(window, {
         popstate: onRoute, pointermove: selection.onPressMove,
         pointerup: selection.onPressEnd, pointercancel: selection.onPressEnd, blur: selection.cancelPress
-      });
-      on(window, { scroll: closePopups, resize: closePopups }, true);
+      }, sig);
+      on(window, { scroll: closePopups, resize: closePopups }, sigCap);
       on(document, {
         pointerdown: event => { state.suppressClick = null; closePopupsOutside(event.target, true); },
         click: selection.suppressLongPressClick
-      }, true);
-      document.addEventListener('focusin', event => closePopupsOutside(event.target, false));
+      }, sigCap);
+      document.addEventListener('focusin', event => closePopupsOutside(event.target, false), sig);
     } else render(store.getView());
     return true;
   }
@@ -90,18 +102,11 @@ globalThis.AIPSidebarUI = (() => {
         scheduleEnsure();
       });
     }
-    if (!state.ancestorObserver) {
-      state.ancestorObserver = new MutationObserver(() => {
-        if (!state.nav?.isConnected || !state.root?.isConnected) scheduleEnsure();
-      });
-    }
-    state.observer.disconnect();
-    state.ancestorObserver.disconnect();
+    if (!state.ancestorObserver) state.ancestorObserver = new MutationObserver(() => { if (!state.nav?.isConnected || !state.root?.isConnected) scheduleEnsure(); });
+    state.observer.disconnect(); state.ancestorObserver.disconnect();
     if (state.nav?.isConnected && state.root?.isConnected) {
       state.observer.observe(state.nav, { childList: true, subtree: true });
-      for (let el = state.nav.parentElement; el && el !== document.documentElement; el = el.parentElement) {
-        state.ancestorObserver.observe(el, { childList: true, subtree: false });
-      }
+      for (let el = state.nav.parentElement; el && el !== document.documentElement; el = el.parentElement) state.ancestorObserver.observe(el, { childList: true, subtree: false });
       return;
     }
     const fallback = document.body || document.documentElement;
@@ -137,7 +142,7 @@ globalThis.AIPSidebarUI = (() => {
 
   function buildHandle() {
     state.chevron = icon('expand_more', 'aip-drawer-chevron');
-    state.handle = element('button', 'aip-drawer', null, { type: 'button', 'aria-expanded': 'false' }, [
+    state.handle = element('button', 'aip-drawer', null, { type: 'button', 'aria-expanded': 'false', title: TEXT.drawer }, [
       icon('apps', 'aip-drawer-icon'), element('span', 'aip-drawer-label', TEXT.drawer), state.chevron
     ]);
     state.handle.addEventListener('click', () => setDrawer(state.list, !state.open));
@@ -169,9 +174,10 @@ globalThis.AIPSidebarUI = (() => {
   function styleNewChat(scope) {
     for (const link of scope.querySelectorAll('a[href="/prompts/new_chat"]:not(.aip-new-chat)')) {
       link.classList.add('aip-new-chat');
-      link.setAttribute('aria-label', TEXT.newChat);
       const label = link.querySelector('.nav-item-main-text');
-      if (label) label.textContent = TEXT.newChat;
+      if (label) { if (!('aipOrigText' in label.dataset)) label.dataset.aipOrigText = label.textContent || ''; label.textContent = TEXT.newChat; }
+      if (!('aipOrigAria' in link.dataset)) link.dataset.aipOrigAria = link.getAttribute('aria-label') || '';
+      link.setAttribute('aria-label', TEXT.newChat);
     }
     scope.querySelector('ms-nav-items-playground-v2 a[href="/library"]')?.classList.add('aip-native-history');
     const header = scope.querySelector('ms-nav-items-playground-v2')?.previousElementSibling;
@@ -190,8 +196,14 @@ globalThis.AIPSidebarUI = (() => {
     if (!list.querySelector(':scope > .aip-drawer-explore')) {
       const historyLink = element('a', 'aip-drawer-history', null, { href: '/library' }, [icon('history'), element('span', '', TEXT.drawerHistory)]);
       historyLink.addEventListener('click', event => {
-        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault(); navigate(historyLink.href);
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        const routed = guard ? guard.interceptNavigation(historyLink.href, null, event) : null;
+        if (routed && routed.handled) {
+          if (routed.notice) showNotice(state, routed.notice, routed.kind || 'ok');
+          return;
+        }
+        navigate(historyLink.href);
       });
       state.historyLink = historyLink;
       state.root.after(element('div', 'aip-drawer-item aip-drawer-explore', null, null, [
@@ -231,7 +243,9 @@ globalThis.AIPSidebarUI = (() => {
     state.view = view;
     if (!state.root || !state.root.isConnected) return;
     for (const id of state.selected) if (!view.ids.has(id)) { state.selected.delete(id); state.uncertain.delete(id); }
-    const anchor = captureAnchor(state.scroll);
+    const skipId = state.anchorSkipId;
+    state.anchorSkipId = null;
+    const anchor = captureAnchor(state.scroll, skipId);
     reconcile(view);
     selection.renderSelection();
     restoreAnchor(state.scroll, anchor);
@@ -251,21 +265,26 @@ globalThis.AIPSidebarUI = (() => {
 
   function reconcile(view) {
     const tick = ++state.tick;
-    let previousGroup = null;
+    const focused = state.scroll.contains(document.activeElement) ? document.activeElement : null;
+    const activePromptIds = active.getActivePromptIds();
+    let previousGroup = active.render();
     for (const group of view.groups) {
+      const items = activePromptIds.size ? group.items.filter(item => !activePromptIds.has(item.id)) : group.items;
+      if (!items.length) continue;
       let groupEl = state.groups.get(group.key);
       if (!groupEl) {
         const titleId = `aip-group-${group.key}`;
         groupEl = element('div', 'aip-group', null, { role: 'group', 'aria-labelledby': titleId }, [
           element('div', 'aip-group-title', group.label, { id: titleId })
         ]);
+        groupEl.dataset.group = group.key;
         state.groups.set(group.key, groupEl);
       }
       state.marks.set(groupEl, tick);
       groupEl.hidden = false;
       place(state.scroll, groupEl, previousGroup);
       let previous = groupEl.firstChild;
-      for (const item of group.items) {
+      for (const item of items) {
         const row = state.rows.get(item.id) ? syncRow(state.rows.get(item.id), item) : buildRow(item);
         state.rows.set(item.id, row);
         state.marks.set(row, tick);
@@ -286,6 +305,8 @@ globalThis.AIPSidebarUI = (() => {
         if (groupEl.childNodes.length > 1) groupEl.hidden = true; else { groupEl.remove(); state.groups.delete(key); }
       }
     }
+    // Chromium 对已连接节点执行 insertBefore 会重置焦点到 body，跨组移动后恢复原焦点
+    if (focused && focused.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   }
 
   function buildRow(item) {
@@ -300,9 +321,37 @@ globalThis.AIPSidebarUI = (() => {
     return syncRow(row, item);
   }
 
+  function syncGenBadge(row, id, localPhase) {
+    const status = guard ? guard.statusOf(id, localPhase) : null;
+    if (status) row.dataset.gen = status;
+    else delete row.dataset.gen;
+  }
+
+  function onGenerationEvent(detail) {
+    const localPhase = guard ? guard.getLocalPhase() : 'idle';
+    for (const [id, row] of state.rows) syncGenBadge(row, id, localPhase);
+    if (!state.root || !state.root.isConnected) return;
+    if (state.view) reconcile(state.view); else active.render();
+    if (state.selecting) selection.renderSelection();
+    if (detail?.notice) showNotice(state, detail.notice.text, detail.notice.kind || 'ok', detail.notice.action);
+    if (detail?.completed) {
+      const { promptId, title } = detail.completed;
+      showNotice(state, `${title} finished & saved`, 'ok', {
+        label: 'View',
+        onClick: event => {
+          const url = `/prompts/${promptId}`, routed = guard.interceptNavigation(url, promptId, event);
+          if (routed?.handled) { if (routed.notice) showNotice(state, routed.notice, routed.kind || 'ok'); return; }
+          guard.clearDone(promptId); navigate(url);
+        }
+      });
+    }
+  }
+
   function syncRow(row, item) {
     const title = item.title || TEXT.untitled;
     row.title = title;
+    row.classList.toggle('is-pinned', store.isPinned(item.id));
+    syncGenBadge(row, item.id);
     const link = linkOf(row);
     if (link && link.title !== title) link.title = title;
     checkboxOf(row)?.setAttribute('aria-label', TEXT.selectRow(title));
@@ -324,16 +373,8 @@ globalThis.AIPSidebarUI = (() => {
 
   // 4. 搜索、路由与交互分发 ---------------------------------------------------------------------
 
-  function onSearchInput(event) {
-    if (isComposing(event)) return;
-    clearTimeout(state.searchTimer);
-    state.searchTimer = setTimeout(applySearch, SEARCH_DEBOUNCE_MS);
-  }
-  function applySearch() {
-    clearTimeout(state.searchTimer);
-    if (state.input.value) state.scroll.scrollTop = 0;
-    store.setQuery(state.input.value);
-  }
+  function onSearchInput(event) { if (isComposing(event)) return; clearTimeout(state.searchTimer); state.searchTimer = setTimeout(applySearch, SEARCH_DEBOUNCE_MS); }
+  function applySearch() { clearTimeout(state.searchTimer); if (state.input.value) state.scroll.scrollTop = 0; store.setQuery(state.input.value); }
 
   function updateActive(force) {
     const id = currentPromptId();
@@ -343,6 +384,7 @@ globalThis.AIPSidebarUI = (() => {
     if (after) setActive(after, true);
     const navigated = state.activeId !== undefined && state.activeId !== id;
     state.activeId = id;
+    if (id && guard) guard.clearDone(id);
     store.noteCurrentPrompt(id);
     if (after && !after.hidden && (navigated || !state.revealed)) { state.revealed = true; reveal(state.scroll, after); }
     return navigated;
@@ -355,9 +397,7 @@ globalThis.AIPSidebarUI = (() => {
 
   function onRoute() {
     if (!state.root || !state.root.isConnected) return;
-    closePopups();
-    updateActive(false);
-    syncDrawerHistoryCurrent();
+    closePopups(); updateActive(false); syncDrawerHistoryCurrent();
   }
 
   function onRowClick(event) {
@@ -370,8 +410,19 @@ globalThis.AIPSidebarUI = (() => {
     }
     const menuButton = rowOf(event.target, '.aip-row-menu');
     if (menuButton) { stopEvent(event); if (row) menu.openMenu(row, menuButton.getBoundingClientRect()); return; }
-    const link = !event.button && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && rowOf(event.target, 'a.aip-row-link');
-    if (link) { stopEvent(event); if (event.detail <= 1) navigate(link.href); }
+    const link = !event.button && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
+      (rowOf(event.target, 'a.aip-row-link') || (row && !row.classList.contains('is-editing') && !rowOf(event.target, 'button, input') && linkOf(row)));
+    if (link) {
+      stopEvent(event);
+      if (event.detail <= 1) {
+        const routed = guard ? guard.interceptNavigation(link.href, row?.dataset.id || null, event) : null;
+        if (routed && routed.handled) {
+          if (routed.notice) showNotice(state, routed.notice, routed.kind || 'ok');
+          return;
+        }
+        navigate(link.href);
+      }
+    }
   }
 
   function onRowDoubleClick(event) {
@@ -407,12 +458,35 @@ globalThis.AIPSidebarUI = (() => {
   function closePopups() { menu.closeMenu(undefined, false); selection.closeBatchDialog(false); }
 
   function ensure() {
+    if (state.unmounted) return;
     if (!state.root || !state.root.isConnected) { if (mount()) onRoute(); else syncWatchScope(); return; }
-    styleNewChat(state.list);
-    tagDrawer(state.list);
-    placeHandle(state.list);
-    syncWatchScope();
+    styleNewChat(state.list); tagDrawer(state.list); placeHandle(state.list); syncWatchScope();
   }
 
-  return { mount };
+  function unmount() {
+    state.unmounted = true;
+    clearTimeout(state.searchTimer); clearTimeout(state.paceTimer); clearTimeout(state.noticeTimer);
+    if (state.frame) { cancelAnimationFrame(state.frame); state.frame = 0; }
+    closePopups(); selection.cancelPress();
+    state.globalCtrl?.abort(); state.globalCtrl = null;
+    (state.unsubs || []).forEach(fn => { try { fn(); } catch (_) {} });
+    state.unsubs = []; state.listening = false;
+    state.observer?.disconnect(); state.ancestorObserver?.disconnect(); state.io?.disconnect();
+    state.root?.remove(); state.handle?.remove();
+    state.list?.querySelector(':scope > .aip-drawer-explore')?.remove();
+    state.list?.classList.remove('aip-drawer-open');
+    state.list?.querySelectorAll('a.aip-new-chat').forEach(link => {
+      const label = link.querySelector('.nav-item-main-text');
+      if (label && 'aipOrigText' in label.dataset) { label.textContent = label.dataset.aipOrigText; delete label.dataset.aipOrigText; }
+      if ('aipOrigAria' in link.dataset) {
+        link.dataset.aipOrigAria ? link.setAttribute('aria-label', link.dataset.aipOrigAria) : link.removeAttribute('aria-label');
+        delete link.dataset.aipOrigAria;
+      }
+    });
+    const cls = ['aip-drawer-item', 'aip-drawer-title', 'aip-new-chat', 'aip-native-history', 'aip-explore-heading'];
+    state.list?.querySelectorAll(cls.map(c => `.${c}`).join(',')).forEach(el => el.classList.remove(...cls));
+    active.reset(); state.root = state.handle = state.historyLink = state.nav = state.list = null;
+  }
+
+  return { mount, unmount };
 })();

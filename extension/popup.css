@@ -1,0 +1,355 @@
+/* 由 scripts/build.mjs 生成，请勿手改：修改 extension/src 或 extension/styles 后运行 npm run build。 */
+/* popup.css ← styles/popup.css */
+/* ==========================================================================
+   AI Studio Plus - Toolbar Popup Settings Panel
+   1:1 复刻 Google AI Studio v4 原生极简黑白灰设计语言（Run settings 实测值）：
+     - 表面：--color-v3-surface (#fcfcfc / #191919) + 卡片 (#fff / #1f1f1f)
+     - 开关：34×20px，开启态高对比纯墨色 (#1c1c1c / #e5e2e1)，关闭态浅灰描边 (#f3f3f3 / #2a2a2a)
+     - 按钮与卡片：12px 卡片圆角、8px 矩形按钮、Inter 字体、零蓝紫杂色
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+  /* Chromium 116–122 明暗基础回退值（123+ 由下方 @supports 接管 light-dark） */
+  --aip-pop-surface: #fcfcfc;
+  --aip-pop-card: #ffffff;
+  --aip-pop-hover: rgba(28, 28, 28, 0.055);
+  --aip-pop-text: #1c1c1c;
+  --aip-pop-text-var: rgba(28, 28, 28, 0.68);
+  --aip-pop-outline: rgba(28, 28, 28, 0.12);
+  --aip-pop-outline-strong: rgba(28, 28, 28, 0.17);
+  --aip-pop-track-off: #f3f3f3;
+  --aip-pop-thumb-off: rgba(28, 28, 28, 0.68);
+  --aip-pop-track-on: #1c1c1c;
+  --aip-pop-thumb-on: #fcfcfc;
+  --aip-pop-badge-bg: #f3f3f3;
+  --aip-pop-danger: #b3261e;
+  --aip-pop-font: "Inter", system-ui, -apple-system, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --aip-pop-surface: #191919;
+    --aip-pop-card: #1f1f1f;
+    --aip-pop-hover: #2a2a2a;
+    --aip-pop-text: #d4d4d4;
+    --aip-pop-text-var: #8c8c8c;
+    --aip-pop-outline: #333333;
+    --aip-pop-outline-strong: #3f3f46;
+    --aip-pop-track-off: #2a2a2a;
+    --aip-pop-thumb-off: #8c8c8c;
+    --aip-pop-track-on: #e5e2e1;
+    --aip-pop-thumb-on: #191919;
+    --aip-pop-badge-bg: #2a2a2a;
+    --aip-pop-danger: #f28b82;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --aip-pop-surface: light-dark(#fcfcfc, #191919);
+    --aip-pop-card: light-dark(#ffffff, #1f1f1f);
+    --aip-pop-hover: light-dark(rgba(28, 28, 28, 0.055), #2a2a2a);
+    --aip-pop-text: light-dark(#1c1c1c, #d4d4d4);
+    --aip-pop-text-var: light-dark(rgba(28, 28, 28, 0.68), #8c8c8c);
+    --aip-pop-outline: light-dark(rgba(28, 28, 28, 0.12), #333333);
+    --aip-pop-outline-strong: light-dark(rgba(28, 28, 28, 0.17), #3f3f46);
+    --aip-pop-track-off: light-dark(#f3f3f3, #2a2a2a);
+    --aip-pop-thumb-off: light-dark(rgba(28, 28, 28, 0.68), #8c8c8c);
+    --aip-pop-track-on: light-dark(#1c1c1c, #e5e2e1);
+    --aip-pop-thumb-on: light-dark(#fcfcfc, #191919);
+    --aip-pop-badge-bg: light-dark(#f3f3f3, #2a2a2a);
+    --aip-pop-danger: light-dark(#b3261e, #f28b82);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 356px;
+  min-width: 356px;
+  overflow-x: hidden;
+  background: var(--aip-pop-surface);
+  color: var(--aip-pop-text);
+  font: 400 13px/18px var(--aip-pop-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+.aip-pop-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+
+.aip-pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.aip-pop-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.aip-pop-logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: none;
+}
+
+.aip-pop-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aip-pop-title {
+  margin: 0;
+  font: 500 14.5px/20px var(--aip-pop-font);
+  letter-spacing: -0.01em;
+}
+
+.aip-pop-version {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--aip-pop-badge-bg);
+  color: var(--aip-pop-text-var);
+  font: 500 11px/16px var(--aip-pop-font);
+}
+
+.aip-pop-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.aip-pop-lang {
+  flex: none;
+  white-space: nowrap;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--aip-pop-outline-strong);
+  border-radius: 8px;
+  background: var(--aip-pop-card);
+  color: var(--aip-pop-text);
+  font: 500 11px/24px var(--aip-pop-font);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.aip-pop-lang:hover {
+  background: var(--aip-pop-hover);
+}
+
+.aip-pop-lang:focus-visible {
+  outline: 2px solid var(--aip-pop-text);
+  outline-offset: 2px;
+}
+
+.aip-pop-section {
+  display: flex;
+  flex-direction: column;
+  background: var(--aip-pop-card);
+  border: 1px solid var(--aip-pop-outline);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: opacity 0.15s ease;
+}
+
+.aip-pop-shell.is-paused .aip-pop-section {
+  opacity: 0.45;
+}
+
+.aip-pop-section-head {
+  padding: 8px 12px 4px;
+  color: var(--aip-pop-text-var);
+  font: 500 11px/16px var(--aip-pop-font);
+  letter-spacing: 0.03em;
+}
+
+.aip-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7.5px 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease;
+}
+
+.aip-pop-row + .aip-pop-row {
+  border-top: 1px solid var(--aip-pop-outline);
+}
+
+.aip-pop-row:hover {
+  background: var(--aip-pop-hover);
+}
+
+.aip-pop-row.is-disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.aip-pop-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.aip-pop-label {
+  font: 500 13px/18px var(--aip-pop-font);
+  color: var(--aip-pop-text);
+}
+
+.aip-pop-desc {
+  font: 400 11.5px/16px var(--aip-pop-font);
+  color: var(--aip-pop-text-var);
+}
+
+/* 1:1 复刻 AI Studio v4 Run settings 开关 (34×20px，纯墨色/浅灰描边) */
+.aip-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 34px;
+  height: 20px;
+}
+
+.aip-switch input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.aip-switch-track {
+  position: relative;
+  pointer-events: none;
+  width: 34px;
+  height: 20px;
+  border: 1px solid var(--aip-pop-outline-strong);
+  border-radius: 9999px;
+  background: var(--aip-pop-track-off);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.aip-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--aip-pop-thumb-off);
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.aip-switch input:checked + .aip-switch-track {
+  border-color: transparent;
+  background: var(--aip-pop-track-on);
+}
+
+.aip-switch input:checked + .aip-switch-track::after {
+  transform: translateX(14px);
+  background: var(--aip-pop-thumb-on);
+}
+
+.aip-switch input:focus-visible + .aip-switch-track {
+  outline: 2px solid var(--aip-pop-text);
+  outline-offset: 2px;
+}
+
+.aip-pop-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.aip-pop-status {
+  color: var(--aip-pop-text-var);
+  font: 400 11.5px/16px var(--aip-pop-font);
+}
+
+.aip-pop-status.is-error {
+  color: var(--aip-pop-danger);
+}
+
+.aip-pop-reset {
+  flex: none;
+  white-space: nowrap;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--aip-pop-outline-strong);
+  border-radius: 8px;
+  background: var(--aip-pop-card);
+  color: var(--aip-pop-text);
+  font: 500 11.5px/26px var(--aip-pop-font);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.aip-pop-reset:hover {
+  background: var(--aip-pop-hover);
+}
+
+.aip-pop-reset:focus-visible {
+  outline: 2px solid var(--aip-pop-text);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .aip-pop-section,
+  .aip-pop-lang,
+  .aip-pop-reset,
+  .aip-switch-track {
+    border: 1px solid CanvasText;
+  }
+  .aip-switch-track::after {
+    background: CanvasText;
+  }
+  .aip-switch input:checked + .aip-switch-track {
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .aip-switch input:checked + .aip-switch-track::after {
+    background: HighlightText;
+  }
+  .aip-switch input:focus-visible + .aip-switch-track,
+  .aip-pop-lang:focus-visible,
+  .aip-pop-reset:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-pop-section,
+  .aip-pop-row,
+  .aip-switch-track,
+  .aip-switch-track::after,
+  .aip-pop-lang,
+  .aip-pop-reset {
+    transition: none;
+  }
+}

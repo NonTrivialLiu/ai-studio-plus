@@ -1,36 +1,18 @@
 /* 由 scripts/build.mjs 生成，请勿手改：修改 extension/src 或 extension/styles 后运行 npm run build。 */
-/* content.css ← styles/bubbles.css + styles/sidebar.css + styles/nav-collapse.css + styles/run-settings-peek.css + styles/performance.css */
+/* content.css ← styles/bubbles.css + styles/turn-actions.css + styles/sidebar.css + styles/nav-collapse.css + styles/run-settings-peek.css + styles/performance.css */
 /* ==========================================================================
    AI Studio Plus - Core Bubbles & Message Folding
+   官方 v4 已原生绘制右对齐用户气泡 (ms-prompt-chunk.text-chunk.user-prompt)，
+   扩展不再覆盖外层黑框与 color-scheme，只提供长消息无损圆角折叠与展开切换。
    ========================================================================== */
 
-/* 聊天轮次样式与布局隔离 (CSS Containment) */
-ms-chat-turn {
+/* 聊天轮次样式与布局隔离 (CSS Containment，仅 data-aip-feat-bubbles="1" 开启时生效) */
+html[data-aip-feat-bubbles="1"] ms-chat-turn {
   contain: layout style;
 }
 
 ms-chat-turn > .chat-turn-container.user[data-aib-ready] {
-  --color-v3-text: #f5f5f5;
-  --color-v3-text-var: #b8bcc2;
-  box-sizing: border-box;
-  flex: 0 1 auto !important;
-  width: 85% !important;
-  margin: 12px 0 20px auto !important;
-  padding: 16px 20px !important;
-  border-radius: 20px !important;
   scroll-margin-top: 88px;
-  background: #111;
-  color: #f5f5f5;
-  color-scheme: dark;
-}
-
-/* 深色主题下页面本身接近纯黑，气泡抬高一级才看得出层次 */
-body.dark-theme ms-chat-turn > .chat-turn-container.user[data-aib-ready] {
-  background: #2b2b30;
-}
-
-.chat-turn-container.user[data-aib-ready] .author-label {
-  color: #aaa;
 }
 
 .chat-turn-container.user .user-prompt-container {
@@ -38,7 +20,28 @@ body.dark-theme ms-chat-turn > .chat-turn-container.user[data-aib-ready] {
   overflow-wrap: anywhere;
 }
 
-.chat-turn-container.user[data-aib-collapsed] .user-prompt-container {
+/* 官方 v4 气泡本体裁剪：保留气泡自身的 18px 圆角，底缘按气泡底色柔和渐隐 */
+.chat-turn-container.user[data-aib-collapsed] .turn-content > ms-prompt-chunk.text-chunk[data-aib-clip] {
+  position: relative;
+  max-height: 240px;
+  overflow: hidden;
+}
+
+.chat-turn-container.user[data-aib-collapsed] .turn-content > ms-prompt-chunk.text-chunk[data-aib-clip]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 44px;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ms-chat-user-bubble-bg, var(--color-v3-orchestrator-bubble, light-dark(#f0f0f0, #282a2c))) 82%
+  );
+  pointer-events: none;
+}
+
+/* 回退路径：经典布局、纯多附件长消息或无 text-chunk 结构时直接裁剪外层容器 */
+.chat-turn-container.user[data-aib-collapsed]:not(:has([data-aib-clip])) .user-prompt-container {
   max-height: 240px;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 32px), transparent);
@@ -48,49 +51,341 @@ body.dark-theme ms-chat-turn > .chat-turn-container.user[data-aib-ready] {
 .chat-turn-container.user .aib-toggle {
   display: flex;
   align-items: center;
-  align-self: flex-start;
-  gap: 8px;
+  align-self: flex-end;
+  width: fit-content;
+  gap: 6px;
   min-height: 28px;
-  margin-top: 12px;
-  margin-left: -8px;
-  padding: 4px 8px;
+  margin: 4px 0 0 auto;
+  padding: 4px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 999px;
   background: transparent;
-  color: #aaa;
-  font: inherit;
+  color: var(--aip-text-var);
+  font: 500 12px/18px var(--aip-font);
+  letter-spacing: 0.01em;
   cursor: pointer;
 }
 
 .chat-turn-container.user .aib-toggle:hover {
-  color: #f5f5f5;
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--aip-text);
+  background: var(--aip-hover);
 }
 
 .aib-toggle::after {
   content: "";
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
-  transform: translateY(-2px) rotate(45deg);
+  transform: translateY(-1.5px) rotate(45deg);
 }
 
 .aib-toggle[aria-expanded="true"]::after {
-  transform: translateY(2px) rotate(225deg);
+  transform: translateY(1.5px) rotate(225deg);
 }
 
 .aib-toggle:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 5px;
+  outline: 2px solid var(--aip-text);
+  outline-offset: 2px;
 }
 
 .aib-toggle[hidden] { display: none !important; }
 
-@media (max-width: 600px) {
-  ms-chat-turn > .chat-turn-container.user[data-aib-ready] {
-    width: 94% !important;
-    padding: 14px 16px !important;
+/* ==========================================================================
+   AI Studio Plus - Turn Quick Actions & Recall Confirmation Modal
+   1:1 复刻 Google AI Studio v4 原生按钮、Tooltip 与弹窗规格：
+     - 按钮：32×32px 圆形、18px Material Symbols (wght 300, opsz 30)、--color-v3-text 满对比度
+     - Tooltip：复刻官方 .mdc-tooltip__surface（白底/深底、12px 圆角、8×12px 内边距、轻阴影）
+     - 弹窗：复刻官方 v4 浅雾遮罩、16px 圆角卡片、500 字重标题、32px 矩形圆角按钮
+   ========================================================================== */
+
+/* 自动驱动原生菜单期间静默隐藏 CDK 菜单浮层，避免闪烁 */
+html[data-aip-menu-driver="1"] .cdk-overlay-pane:has(.mat-mdc-menu-panel) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+html[data-aip-feat-turn-actions="0"] .aip-turn-bar,
+html[data-aip-feat-turn-actions="0"] .aip-modal-backdrop,
+html[data-aip-feat-turn-actions="0"] .aip-turn-toast {
+  display: none !important;
+}
+
+.aip-turn-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.aip-user-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-self: flex-end;
+  margin-top: 4px;
+  gap: 4px;
+}
+
+/* 历史 AI 回复没有官方 .turn-footer 时，与官方 .turn-footer 保持一致的 4px 8px 留白与左对齐 */
+.aip-model-bar.is-standalone {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+}
+
+.aip-turn-btn {
+  position: relative;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: var(--color-v3-text, var(--aip-text)) !important;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.aip-turn-btn:hover {
+  background: var(--color-v3-hover, var(--aip-hover)) !important;
+  color: var(--color-v3-text, var(--aip-text)) !important;
+}
+
+.aip-turn-btn.is-copied {
+  color: var(--aip-gen-done) !important;
+}
+
+.aip-turn-btn:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
+.aip-turn-icon {
+  font-size: 18px !important;
+  line-height: 18px !important;
+  font-variation-settings: 'FILL' 0, 'wght' 300, 'GRAD' 0, 'opsz' 30;
+}
+
+/* 1:1 对标官方 .mdc-tooltip__surface 悬停提示，取代生硬的浏览器原生 title */
+.aip-turn-btn[data-aip-tip]::after {
+  content: attr(data-aip-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-2px);
+  z-index: 200;
+  padding: 8px 12px;
+  border: 1px solid var(--color-v3-outline-var, var(--aip-outline));
+  border-radius: 12px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 1px 3px 0 rgba(10, 13, 18, 0.1), 0 1px 2px -1px rgba(10, 13, 18, 0.1);
+  font: 400 12px/16px var(--aip-font);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s ease 0.18s, transform 0.12s ease 0.18s;
+}
+
+.aip-user-bar .aip-btn-recall[data-aip-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+
+.aip-turn-btn[data-aip-tip]:hover::after,
+.aip-turn-btn[data-aip-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.aip-user-bar .aip-btn-recall[data-aip-tip]:hover::after,
+.aip-user-bar .aip-btn-recall[data-aip-tip]:focus-visible::after {
+  transform: translateY(0);
+}
+
+/* 撤回确认弹窗：对齐 AI Studio v4 官方 Dialog（浅雾遮罩、极简边框、500 字重标题、8px 圆角矩形按钮） */
+.aip-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(252, 252, 252, 0.62);
+  background: light-dark(rgba(252, 252, 252, 0.62), rgba(0, 0, 0, 0.56));
+}
+
+.aip-modal-card {
+  width: min(420px, 100%);
+  padding: 20px 24px 20px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline-solid));
+  border-radius: 16px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 10px 24px -4px var(--aip-shadow-color, rgba(28, 28, 28, 0.14)), 0 4px 8px -4px rgba(28, 28, 28, 0.06);
+  font: 400 13.5px/20px var(--aip-font);
+}
+
+.aip-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.aip-modal-title {
+  margin: 0;
+  font: 500 16px/24px var(--aip-font);
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-v3-text-var, var(--aip-text-var));
+  cursor: pointer;
+}
+
+.aip-modal-close:hover {
+  background: var(--color-v3-hover, var(--aip-hover));
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-close:focus-visible {
+  outline: 2px solid var(--aip-text);
+  outline-offset: -2px;
+}
+
+.aip-modal-desc {
+  margin: 0 0 14px;
+  color: var(--color-v3-text-var, var(--aip-text-var));
+}
+
+.aip-modal-draft-warn {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--aip-danger) 28%, transparent);
+  border-radius: 8px;
+  background: var(--aip-danger-bg);
+  color: var(--aip-danger);
+  font: 500 12px/17px var(--aip-font);
+}
+
+.aip-modal-draft-warn[hidden] {
+  display: none !important;
+}
+
+.aip-modal-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline));
+  border-radius: 10px;
+  background: var(--color-v3-surface, var(--aip-surface));
+  cursor: pointer;
+}
+
+.aip-modal-check-input {
+  margin: 2px 0 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--color-v3-text, var(--aip-text));
+  flex: none;
+  cursor: pointer;
+}
+
+.aip-modal-check-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.aip-modal-check-title {
+  font: 500 13px/18px var(--aip-font);
+  color: var(--color-v3-text, var(--aip-text));
+}
+
+.aip-modal-check-note {
+  font: 400 12px/17px var(--aip-font);
+  color: var(--color-v3-text-var, var(--aip-text-var));
+}
+
+.aip-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.aip-modal-btn {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline-solid));
+  border-radius: 8px;
+  background: var(--color-v3-button-container, var(--aip-container));
+  color: var(--color-v3-text, var(--aip-text));
+  font: 500 13px/18px var(--aip-font);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.aip-modal-btn:hover {
+  background: var(--color-v3-hover, var(--aip-hover));
+}
+
+.aip-modal-btn.is-danger {
+  border-color: color-mix(in srgb, var(--aip-danger) 40%, transparent);
+  background: var(--color-v3-button-container, var(--aip-container));
+  color: var(--aip-danger);
+}
+
+.aip-modal-btn.is-danger:hover {
+  background: var(--aip-danger-bg);
+}
+
+.aip-modal-btn:focus-visible {
+  outline: 2px solid var(--aip-text);
+  outline-offset: 2px;
+}
+
+.aip-turn-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10001;
+  padding: 8px 14px;
+  border: 1px solid var(--color-v3-outline, var(--aip-outline));
+  border-radius: 12px;
+  background: var(--color-v3-surface-container, var(--aip-panel));
+  color: var(--color-v3-text, var(--aip-text));
+  box-shadow: 0 1px 3px 0 rgba(10, 13, 18, 0.1), 0 1px 2px -1px rgba(10, 13, 18, 0.1);
+  font: 400 12.5px/18px var(--aip-font);
+}
+
+.aip-turn-toast[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-turn-btn,
+  .aip-turn-btn[data-aip-tip]::after,
+  .aip-modal-btn {
+    transition: none;
   }
 }
 
@@ -125,8 +420,41 @@ body {
   --aip-panel: var(--color-v3-surface, var(--color-v3-surface-container, light-dark(#ffffff, #202124)));
   --aip-danger: light-dark(#b3261e, #f28b82);
   --aip-danger-bg: light-dark(rgba(179, 38, 30, 0.08), rgba(242, 139, 130, 0.14));
-  --aip-shadow: light-dark(0 4px 12px rgba(0, 0, 0, 0.08), 0 6px 18px rgba(0, 0, 0, 0.45));
+  --aip-gen-active: light-dark(#1a73e8, #8ab4f8);
+  --aip-gen-saving: light-dark(#d97706, #fdd663);
+  --aip-gen-done: light-dark(#188038, #81c995);
+  --aip-shadow-color: light-dark(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.45));
+  --aip-shadow: 0 4px 14px var(--aip-shadow-color);
   --aip-font: Inter, system-ui, sans-serif;
+}
+
+@supports not (color: light-dark(white, black)) {
+  body {
+    --aip-text: var(--color-v3-text, #1b1b1e);
+    --aip-text-var: var(--color-v3-text-var, #565b61);
+    --aip-text-disable: var(--color-v3-text-disable, #85898e);
+    --aip-hover: var(--color-nav-item-hover, #efefef);
+    --aip-active: var(--color-nav-item-active, #ececef);
+    --aip-outline: var(--color-v3-outline-var, rgba(215, 216, 218, 0.5));
+    --aip-outline-solid: var(--color-v3-outline, #d7d8da);
+    --aip-container: var(--color-v3-button-container, #ffffff);
+    --aip-container-hover: var(--color-v3-hover, #f4f5f5);
+    --aip-surface: var(--color-v3-surface-left-nav, #fafafa);
+    --aip-panel: var(--color-v3-surface, var(--color-v3-surface-container, #ffffff));
+    --aip-danger: #b3261e;
+    --aip-danger-bg: rgba(179, 38, 30, 0.08);
+    --aip-gen-active: #1a73e8;
+    --aip-gen-saving: #d97706;
+    --aip-gen-done: #188038;
+    --aip-shadow-color: rgba(0, 0, 0, 0.12);
+  }
+}
+
+/* 对齐 v4 侧栏色阶：深色模式下官方 hover 与 active 同为 #2a2a2a，悬停改用轻透明层以拉开层次 */
+ms-navbar-v2.v4-nav {
+  --aip-hover: light-dark(var(--color-nav-item-hover, #efefef), rgba(255, 255, 255, 0.06));
+  --aip-active: light-dark(var(--color-nav-item-active, #ececef), var(--v4-nav-surface-highest, #2a2a2a));
+  --aip-container: light-dark(var(--color-v3-button-container, #ffffff), var(--v4-nav-surface-container, #1f1f1f));
 }
 
 ms-nav-items-main-v2:has(> .aip-history) {
@@ -405,7 +733,101 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   margin-top: 8px;
 }
 
-/* 会话行：黑白灰的文字 (官方导航项的次级文字色)，不是链接蓝。
+.aip-group[data-group="pinned"]:has(+ .aip-group:not([hidden])),
+.aip-active-group:has(+ .aip-group:not([hidden])) {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--aip-outline);
+}
+
+.aip-group[data-group="pinned"] + .aip-group,
+.aip-active-group + .aip-group {
+  margin-top: 6px;
+}
+
+/* 并发进行中 (Running) 独立按钮行：隔离历史行菜单/多选，复用深浅色变量与焦点环 */
+.aip-active-row {
+  display: flex;
+  flex: none;
+  min-width: 0;
+}
+
+.aip-active-btn {
+  display: flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 28px !important;
+  padding: 0 8px !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: transparent !important;
+  color: var(--aip-text-var) !important;
+  font: 400 14px/20px var(--aip-font) !important;
+  letter-spacing: -0.006em;
+  text-align: left !important;
+  cursor: pointer;
+}
+
+.aip-active-btn:hover {
+  background: var(--aip-hover) !important;
+  color: var(--aip-text) !important;
+}
+
+.aip-active-row.is-current .aip-active-btn {
+  background: var(--aip-active) !important;
+  color: var(--aip-text) !important;
+  font-weight: 500 !important;
+  cursor: default;
+}
+
+.aip-active-btn:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
+.aip-active-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--aip-gen-active);
+  animation: aip-gen-pulse 1.4s ease-in-out infinite;
+}
+
+.aip-active-row[data-phase="pending-save"] .aip-active-dot {
+  background: var(--aip-gen-saving);
+}
+
+.aip-active-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aip-active-here {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--aip-hover);
+  color: var(--aip-text-var);
+  font: 500 11px/16px var(--aip-font);
+}
+
+.aip-active-here[hidden] {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-active-dot {
+    animation: none;
+  }
+}
+
+/* 会话行：对齐官方 v4 侧栏字重与字距 (常态 400、激活 500)。
    --aip-row-bg 同时是行和行尾三点的底色，三点压住标题末尾时不露馅。 */
 .aip-row {
   --aip-row-bg: transparent;
@@ -419,7 +841,8 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   border: 0 !important;
   border-radius: 10px !important;
   background: var(--aip-row-bg) !important;
-  font: 500 14px/20px var(--aip-font) !important;
+  font: 400 14px/20px var(--aip-font) !important;
+  letter-spacing: -0.006em;
   content-visibility: auto;
   contain-intrinsic-block-size: 28px;
 }
@@ -432,6 +855,7 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 
 .aip-row.is-active {
   --aip-row-bg: var(--aip-active);
+  font-weight: 500 !important;
 }
 
 .aip-row.is-pressing {
@@ -517,6 +941,12 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
     opacity: 0.72;
     pointer-events: auto;
   }
+  .aip-row[data-gen] .aip-row-title {
+    padding-right: 40px;
+  }
+  .aip-row[data-gen]::after {
+    right: 36px;
+  }
 }
 
 .aip-row-menu:hover,
@@ -527,6 +957,54 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 
 .aip-row.is-editing .aip-row-menu {
   display: none !important;
+}
+
+/* 跨标签生成中 / 待落盘 / 已完成状态点：紧贴右缘，悬停展开三点菜单或多选时自动让位 */
+.aip-row[data-gen] .aip-row-title {
+  padding-right: 14px;
+}
+
+.aip-row[data-gen]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.aip-row[data-gen="streaming"]::after {
+  background: var(--aip-gen-active);
+  animation: aip-gen-pulse 1.4s ease-in-out infinite;
+}
+
+.aip-row[data-gen="pending-save"]::after {
+  background: var(--aip-gen-saving);
+  animation: aip-gen-pulse 1.1s ease-in-out infinite;
+}
+
+.aip-row[data-gen="done"]::after {
+  background: var(--aip-gen-done);
+}
+
+.aip-row:hover::after,
+.aip-row:focus-within::after,
+.aip-row.is-editing::after,
+.aip-row:has(.aip-row-menu[aria-expanded="true"])::after,
+.aip-history.is-selecting .aip-row::after {
+  opacity: 0;
+}
+
+@keyframes aip-gen-pulse {
+  0%, 100% { transform: translateY(-50%) scale(1); opacity: 1; }
+  50% { transform: translateY(-50%) scale(1.4); opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aip-row[data-gen]::after { animation: none; }
 }
 
 .aip-row:hover .aip-row-title,
@@ -701,6 +1179,42 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   color: var(--aip-danger);
 }
 
+.aip-notice.is-interactive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.aip-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aip-notice-action {
+  flex: none !important;
+  height: 22px !important;
+  padding: 0 8px !important;
+  border: 1px solid var(--aip-outline-solid) !important;
+  border-radius: 6px !important;
+  background: var(--aip-container) !important;
+  color: var(--aip-text) !important;
+  font: 500 12px/18px var(--aip-font) !important;
+  cursor: pointer;
+}
+
+.aip-notice-action:hover {
+  background: var(--aip-hover) !important;
+}
+
+.aip-notice-action:focus-visible {
+  outline: 2px solid var(--aip-text) !important;
+  outline-offset: -2px !important;
+}
+
 .aip-notice[hidden] {
   display: none !important;
 }
@@ -720,7 +1234,8 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
   border-radius: 12px !important;
   background: transparent !important;
   color: var(--aip-text-var) !important;
-  font: 500 14px/21px var(--aip-font) !important;
+  font: 400 12px/20px var(--aip-font) !important;
+  letter-spacing: -0.015em;
   text-align: left !important;
   cursor: pointer;
 }
@@ -733,6 +1248,7 @@ ms-navbar-v2 nav:has(.aip-history) > .empty-space {
 .aip-drawer[aria-expanded="true"] {
   background: var(--aip-active) !important;
   color: var(--aip-text) !important;
+  font-weight: 500 !important;
 }
 
 .aip-drawer-label {
@@ -782,8 +1298,14 @@ ms-nav-items-main-v2.aip-drawer-open > .aip-drawer-item.aip-drawer-title {
   padding: 0 8px;
   border-radius: 12px;
   color: var(--aip-text-var) !important;
-  font: 500 14px/21px var(--aip-font);
+  font: 400 14px/21px var(--aip-font);
+  letter-spacing: -0.006em;
   text-decoration: none !important;
+}
+
+.aip-drawer-history[aria-current="page"] {
+  color: var(--aip-text) !important;
+  font-weight: 500;
 }
 
 .aip-drawer-history:hover {
@@ -960,14 +1482,14 @@ ms-navbar-v2 .nav-content:not(.expanded) .aip-drawer {
   display: none !important;
 }
 
-/* 12. 隐藏侧栏底部的升级推广卡片 */
-ms-navbar-v2 ms-navbar-promo-card {
+/* 12. 隐藏侧栏底部的升级推广卡片（仅侧栏开启时生效，关闭后完整恢复原生 DOM） */
+html[data-aip-feat-sidebar="1"] ms-navbar-v2 ms-navbar-promo-card {
   display: none !important;
 }
 
 /* 预览覆盖在内容之上；原生折叠状态仍决定主内容宽度。 */
-/* 原生侧栏收起且未处于悬浮预览态时，清除宿主残留宽度（修复窄屏或 Voyager 等扩展导致的左侧空白占位） */
-ms-navbar-v2:has(> .nav-content.collapsed:not(.aip-peek)) {
+/* 原生侧栏收起且未处于悬浮预览态时，清除宿主残留宽度（仅 data-aip-feat-nav-collapse="1" 开启时生效） */
+html[data-aip-feat-nav-collapse="1"] ms-navbar-v2:has(> .nav-content.collapsed:not(.aip-peek)) {
   width: 0 !important;
   min-width: 0 !important;
 }
@@ -1002,9 +1524,9 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
 
 .aip-peek-pin {
   position: fixed !important;
-  position-anchor: --aip-navigation-header;
-  inset: anchor(center) anchor(right) auto auto !important;
-  translate: 0 -50%;
+  inset: var(--aip-pin-top, 14px) auto auto var(--aip-pin-left, calc(var(--aip-peek-width, 240px) - 40px)) !important;
+  z-index: 1002 !important;
+  display: none !important;
   align-items: center !important;
   justify-content: center !important;
   width: 32px !important;
@@ -1018,6 +1540,14 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
   cursor: pointer;
 }
 
+@supports (anchor-name: --a) {
+  .aip-peek-pin {
+    position-anchor: --aip-navigation-header;
+    inset: anchor(center) anchor(right) auto auto !important;
+    translate: 0 -50%;
+  }
+}
+
 .aip-peek-pin .material-symbols-outlined {
   width: 18px !important;
   height: 18px !important;
@@ -1028,8 +1558,11 @@ ms-navbar-v2 .nav-content.collapsed.aip-peek .aip-drawer {
 
 .aip-peek-pin:hover { background: var(--aip-hover) !important; }
 .aip-peek-pin:focus-visible { outline: 2px solid var(--aip-text) !important; outline-offset: -2px !important; }
-.aip-peek-pin:not(:popover-open) { display: none !important; }
-.aip-peek-pin:popover-open { display: flex !important; }
+.aip-peek-pin.is-open { display: flex !important; }
+@supports selector(:popover-open) {
+  .aip-peek-pin:not(:popover-open) { display: none !important; }
+  .aip-peek-pin:popover-open { display: flex !important; }
+}
 
 /* 预览只覆盖正文；固定状态继续使用站点的原生布局。 */
 ms-right-side-panel.aip-run-peek {
@@ -1081,86 +1614,99 @@ ms-right-side-panel.aip-run-peek ms-run-settings button[aria-label="Close run se
    - 保留模型加载指示器 (Spinner)、进度条与打字光标动效
    ========================================================================== */
 
-/* 1. 定向禁用顶栏、侧栏与浮层 backdrop-filter，释放 Chrome GPU Process */
-ms-header,
-.mat-toolbar,
-ms-navbar-v2,
-ms-navbar-v2 .nav-content,
-ms-navbar-v2 .nav-flyout-panel,
-ms-right-side-panel,
-ms-run-settings,
-ms-prompt-nav,
-ms-model-parameters,
-.cdk-overlay-pane,
-.cdk-overlay-backdrop,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-mdc-tooltip-panel,
-.mat-expansion-panel,
-.prompt-box-container,
-.floating-toggle-button {
+/* 1. 定向禁用顶栏、侧栏与浮层 backdrop-filter，释放 Chrome GPU Process（仅 data-aip-feat-perf="1" 开启时生效） */
+html[data-aip-feat-perf="1"] :is(
+  ms-header,
+  .mat-toolbar,
+  ms-navbar-v2,
+  ms-navbar-v2 .nav-content,
+  ms-navbar-v2 .nav-flyout-panel,
+  ms-right-side-panel,
+  ms-run-settings,
+  ms-prompt-nav,
+  ms-model-parameters,
+  .cdk-overlay-pane,
+  .cdk-overlay-backdrop,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel,
+  .mat-mdc-tooltip-panel,
+  .mat-expansion-panel,
+  .prompt-box-container,
+  .floating-toggle-button
+) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
 /* 2. 覆盖半透明浮层背景，确保滤镜移除后文字与界面清晰无遮挡
-      (颜色取站点主题变量，明暗主题各自成立) */
-.mat-toolbar,
-ms-header,
-ms-navbar-v2 .nav-flyout-panel,
-ms-prompt-nav,
-ms-model-parameters,
-.cdk-overlay-pane,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-expansion-panel {
+      (颜色取站点主题变量，明暗主题各自成立；不覆盖 .mat-expansion-panel，避免破坏代码块底色) */
+html[data-aip-feat-perf="1"] ms-header {
+  background-color: var(--color-v3-surface, light-dark(#fcfcfc, #191919)) !important;
+}
+
+html[data-aip-feat-perf="1"] :is(
+  .mat-toolbar,
+  ms-navbar-v2 .nav-flyout-panel,
+  ms-prompt-nav,
+  ms-model-parameters,
+  .cdk-overlay-pane,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel
+) {
   background-color: var(--color-v3-surface-container, var(--color-surface, light-dark(#ffffff, #1f1f1f))) !important;
 }
 
 /* 自带圆角面板的浮层：外壳保持透明，免得外壳的方角从面板圆角后面露出来 */
-.cdk-overlay-pane:has(> .mat-mdc-menu-panel),
-.cdk-overlay-pane:has(> .mat-mdc-select-panel),
-.cdk-overlay-pane:has(> .mat-mdc-dialog-container),
-.cdk-overlay-pane:has(> .mat-mdc-tooltip-panel),
-.cdk-overlay-pane:has(> .nav-flyout-panel) {
+html[data-aip-feat-perf="1"] :is(
+  .cdk-overlay-pane:has(> .mat-mdc-menu-panel),
+  .cdk-overlay-pane:has(> .mat-mdc-select-panel),
+  .cdk-overlay-pane:has(> .mat-mdc-dialog-container),
+  .cdk-overlay-pane:has(> .mat-mdc-tooltip-panel),
+  .cdk-overlay-pane:has(> .nav-flyout-panel)
+) {
   background-color: transparent !important;
 }
 
 /* 3. 禁用平滑滚动，消除滚动时 GPU 复合层的连续重栅格化 (Rasterization) */
-html, body, :root {
+html[data-aip-feat-perf="1"],
+html[data-aip-feat-perf="1"] body {
   scroll-behavior: auto !important;
 }
 
 /* 4. 仅作用于布局壳层与常用交互控件的零延迟过渡 (自然避开进度 Spinner，避免全节点通配重算) */
-ms-navbar-v2,
-ms-navbar-v2 .nav-content,
-ms-navbar-v2 button,
-ms-navbar-v2 a,
-ms-right-side-panel,
-ms-run-settings,
-.cdk-overlay-pane,
-.mat-mdc-menu-panel,
-.mat-mdc-dialog-container,
-.mat-mdc-select-panel,
-.mat-expansion-panel,
-ms-chat-turn,
-.chat-turn-container,
-.mat-mdc-button,
-.mat-mdc-icon-button,
-.mdc-button,
-.mat-mdc-menu-item {
+html[data-aip-feat-perf="1"] :is(
+  ms-navbar-v2,
+  ms-navbar-v2 .nav-content,
+  ms-navbar-v2 button,
+  ms-navbar-v2 a,
+  ms-right-side-panel,
+  ms-run-settings,
+  .cdk-overlay-pane,
+  .mat-mdc-menu-panel,
+  .mat-mdc-dialog-container,
+  .mat-mdc-select-panel,
+  .mat-expansion-panel,
+  ms-chat-turn,
+  .chat-turn-container,
+  .mat-mdc-button,
+  .mat-mdc-icon-button,
+  .mdc-button,
+  .mat-mdc-menu-item
+) {
   transition-duration: 0s !important;
   transition-delay: 0s !important;
 }
 
 /* 5. 禁用持续消耗 GPU 的无限循环动效与推广组件 */
-ms-promotion,
-ms-banner,
-.sparkle,
-.shimmer,
-.glow-effect,
-.mat-ripple {
+html[data-aip-feat-perf="1"] :is(
+  ms-promotion,
+  ms-banner,
+  .sparkle,
+  .shimmer,
+  .glow-effect,
+  .mat-ripple
+) {
   animation: none !important;
 }

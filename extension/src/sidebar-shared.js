@@ -15,7 +15,7 @@ globalThis.__AIPSidebarParts.shared = (() => {
   const NATIVE_ITEM = 'ms-button-borderless';
   const FOREIGN = '[class*="gv-"], [id^="gv-"], [data-gv-component], [data-gv-layer], [data-gv-plugin]';
   const EDIT_TITLE_BUTTON = 'button[aria-label="Edit prompt title and description"]';
-  const NAV_WIDTH_PX = 220, HEADER_BAND_PX = 64;
+  const HEADER_BAND_PX = 64;
 
   const TEXT = {
     history: 'Chat history', chatList: 'Chat list', search: 'Search', clear: 'Clear',
@@ -27,6 +27,13 @@ globalThis.__AIPSidebarParts.shared = (() => {
     confirmTitle: 'Move to trash?', confirmBody: 'It will be permanently deleted after 30 days.',
     confirmBodies: 'They will be permanently deleted after 30 days.', confirmCancel: 'Cancel', confirmDelete: 'Delete',
     renamed: 'Renamed', copied: 'Copy created', copyPrefix: 'Copy of ',
+    pin: 'Pin', unpin: 'Unpin', pinned: 'Pinned', unpinned: 'Unpinned',
+    activeGroup: 'Running', activeGenerating: 'Generating', activeSaving: 'Saving',
+    activeHere: 'Here', activeUntitled: 'New chat',
+    activeEnded: 'That chat already finished or closed',
+    activeManual: title => `Switch to "${title}" in your browser tab bar`,
+    pinLimit: limit => `Pin limit reached (${limit})`,
+    pinFailed: "Couldn't save pinned chats",
     copyUnknown: 'Copy status is unknown — check your chats before trying again',
     deleted: 'Moved to trash. Restore it from Google Drive within 30 days.',
     selectChats: 'Select chats', exitSelection: 'Exit selection',
@@ -59,6 +66,7 @@ globalThis.__AIPSidebarParts.shared = (() => {
 
   const MENU = [
     { action: 'rename', label: 'Rename', icon: 'edit' },
+    { action: 'pin', label: 'Pin', icon: 'keep' },
     { action: 'share', label: 'Share', icon: 'share' },
     { action: 'copy', label: 'Make a copy', icon: 'content_copy' },
     { action: 'select', label: 'Select', icon: 'checklist' },
@@ -102,11 +110,11 @@ globalThis.__AIPSidebarParts.shared = (() => {
     return null;
   }
 
-  function captureAnchor(scroll) {
+  function captureAnchor(scroll, skipId) {
     if (scroll.scrollTop <= 0) return null;
     const top = scroll.getBoundingClientRect().top;
     for (const row of scroll.querySelectorAll('.aip-row')) {
-      if (row.hidden) continue;
+      if (row.hidden || (skipId && row.dataset.id === skipId)) continue;
       const rect = row.getBoundingClientRect();
       if (rect.bottom > top) return { row, offset: rect.top - top };
     }
@@ -183,23 +191,36 @@ globalThis.__AIPSidebarParts.shared = (() => {
     return `${TEXT.failed[action]} — ${TEXT.reason[code] || TEXT.reason.unknown}.`;
   }
 
-  function notice(state, text, kind) {
+  function notice(state, text, kind, action) {
     clearTimeout(state.noticeTimer);
-    state.notice.textContent = text;
     state.notice.dataset.kind = kind;
+    state.notice.classList.toggle('is-interactive', !!action);
+    if (action && action.label && typeof action.onClick === 'function') {
+      const btn = element('button', 'aip-notice-action', action.label, { type: 'button' });
+      btn.addEventListener('click', event => {
+        clearTimeout(state.noticeTimer);
+        state.notice.hidden = true;
+        action.onClick(event);
+      });
+      state.notice.replaceChildren(element('span', 'aip-notice-text', text), btn);
+    } else {
+      state.notice.textContent = text;
+    }
     state.notice.hidden = false;
-    state.noticeTimer = setTimeout(() => { state.notice.hidden = true; }, NOTICE_MS);
+    state.noticeTimer = setTimeout(() => { state.notice.hidden = true; }, action ? 8000 : NOTICE_MS);
   }
 
   function patchPageTitle(from, to) {
     const header = document.querySelector('ms-header') || document.querySelector('ms-app');
     if (header) {
+      const nav = document.querySelector(NAV);
+      const navRight = nav ? Math.max(0, nav.getBoundingClientRect().right) : 0;
       const edit = document.querySelector(EDIT_TITLE_BUTTON);
       const edge = edit ? edit.getBoundingClientRect().left : Infinity;
       for (const node of header.querySelectorAll('*')) {
         if (node.children.length || node.textContent !== from) continue;
         const rect = node.getBoundingClientRect();
-        if (rect.top >= 0 && rect.bottom <= HEADER_BAND_PX && rect.left >= NAV_WIDTH_PX && rect.right <= edge) node.textContent = to;
+        if (rect.top >= 0 && rect.bottom <= HEADER_BAND_PX && rect.left >= navRight && rect.right <= edge) node.textContent = to;
       }
     }
     if (from && document.title.startsWith(from)) document.title = to + document.title.slice(from.length);
@@ -208,7 +229,7 @@ globalThis.__AIPSidebarParts.shared = (() => {
   return {
     NAV, LIST, ROUTE, PAGE_PACING_MS, PREFETCH_PX, SEARCH_DEBOUNCE_MS, LONG_PRESS_MS, LONG_PRESS_DISTANCE,
     NOTICE_MS, ACTION_TIMEOUT_MS, SHARE_WAIT_MS, STICKY_TITLE_PX, NATIVE_ITEM, FOREIGN, EDIT_TITLE_BUTTON,
-    NAV_WIDTH_PX, HEADER_BAND_PX, TEXT, MENU, element, icon, delay, rowOf, linkOf, menuButtonOf,
+    HEADER_BAND_PX, TEXT, MENU, element, icon, delay, rowOf, linkOf, menuButtonOf,
     checkboxOf, rowTitle, isComposing, place, exploreAnchor, captureAnchor, restoreAnchor, reveal,
     statusFor, navigate, currentPromptId, positionPopup, requestAction, failure, notice, patchPageTitle
   };

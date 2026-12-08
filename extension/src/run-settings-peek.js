@@ -18,6 +18,9 @@ globalThis.AIPRunSettingsPeek = (() => {
   let panelMounted = false;
   let started = false;
   let syncQueued = false;
+  let syncFrame = 0;
+  let observer = null;
+  let controller = null;
 
   function stop() { clearTimeout(timer); timer = 0; }
   function within(node) {
@@ -59,7 +62,7 @@ globalThis.AIPRunSettingsPeek = (() => {
     timer = setTimeout(() => { timer = 0; if (!inside() && !locked()) closePreview(); }, space.CLOSE_DELAY);
   }
   function sync() {
-    if (!preview) return;
+    if (!started || !preview) return;
     const host = document.querySelector(HOST);
     const panel = host?.querySelector(PANEL);
     if (!host || !panel) {
@@ -84,17 +87,21 @@ globalThis.AIPRunSettingsPeek = (() => {
     close.before(pin);
   }
   function scheduleSync() {
-    if (!preview || syncQueued) return;
+    if (!started || !preview || syncQueued) return;
     syncQueued = true;
-    requestAnimationFrame(() => {
+    syncFrame = requestAnimationFrame(() => {
       syncQueued = false;
-      sync();
+      syncFrame = 0;
+      if (started) sync();
     });
   }
   function start() {
     if (started) return;
     started = true;
-    const observer = new MutationObserver(scheduleSync);
+    controller = new AbortController();
+    const sig = { signal: controller.signal };
+    const sigCap = { signal: controller.signal, capture: true };
+    observer = new MutationObserver(scheduleSync);
     observer.observe(document.body, { childList: true, subtree: true });
     document.addEventListener('pointerover', event => {
       if (event.pointerType === 'touch') return;
@@ -114,7 +121,7 @@ globalThis.AIPRunSettingsPeek = (() => {
           sync();
         }, space.OPEN_DELAY);
       }
-    });
+    }, sig);
     document.addEventListener('pointermove', event => {
       if (event.pointerType === 'touch') return;
       pointer = { x: event.clientX, y: event.clientY };
@@ -123,7 +130,7 @@ globalThis.AIPRunSettingsPeek = (() => {
       if (event.buttons !== 0) { stop(); return; }
       if (inside()) stop();
       else if (!timer) laterClose();
-    });
+    }, sig);
     document.addEventListener('pointerout', event => {
       if (event.pointerType === 'touch') return;
       const leftWindow = !event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0 ||
@@ -131,28 +138,42 @@ globalThis.AIPRunSettingsPeek = (() => {
       pointer = leftWindow ? null : { x: event.clientX, y: event.clientY };
       if (preview) { if (inside()) stop(); else if (!timer) laterClose(); }
       else if (!within(document.querySelector(OPEN))) stop();
-    });
+    }, sig);
     document.addEventListener('pointerdown', event => {
       if (preview || !(event.target instanceof Element) || !event.target.closest(OPEN)) return;
       stop();
-    }, true);
+    }, sigCap);
     document.addEventListener('click', event => {
       if (!preview && event.target instanceof Element && event.target.closest(OPEN)) stop();
-    }, true);
+    }, sigCap);
     document.addEventListener('click', event => {
       if (!(event.target instanceof Element)) return;
       if (event.target.closest(`${PANEL} ${CLOSE}`) && !closing) { if (event.isTrusted) suppressed = true; stop(); cleanup(); }
       if (preview) setTimeout(laterClose, 0);
-    });
-    document.addEventListener('focusout', () => { if (preview) setTimeout(laterClose, 0); });
+    }, sig);
+    document.addEventListener('focusout', () => { if (preview) setTimeout(laterClose, 0); }, sig);
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && preview && !locked()) { suppressed = true; closePreview(); }
-    });
+    }, sig);
     window.addEventListener('resize', () => {
       if ((!timer && !preview) || space.canPreview('right', PREVIEW_WIDTH) || locked()) return;
       stop();
       closePreview();
-    });
+    }, sig);
   }
-  return { start };
+  function destroy() {
+    if (!started) return;
+    started = false;
+    if (syncFrame) { cancelAnimationFrame(syncFrame); syncFrame = 0; }
+    syncQueued = false;
+    stop();
+    if (preview) closePreview();
+    cleanup();
+    controller?.abort();
+    controller = null;
+    observer?.disconnect();
+    observer = null;
+    suppressed = false;
+  }
+  return { start, stop: destroy };
 })();

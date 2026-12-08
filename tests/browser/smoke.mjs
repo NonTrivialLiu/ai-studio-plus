@@ -110,6 +110,7 @@ async function main() {
   const open = async (path = '/') => {
     fixture.reset();                    // 每条用例从干净的会话数据与请求日志开始
     const tab = await browser.newTab();
+    await browser.send('Page.bringToFront', {}, tab.sessionId);
     await tab.goto(`${fixture.pageOrigin}${path}`);
     await tab.waitFor(async () => (await tab.evaluate(PAGE.count)) >= 100, { message: '首页会话进入侧栏', timeout: 15000 });
     await tab.evaluate(() => { window.__smokeMarker = 'kept'; });     // 整页刷新会把它冲掉
@@ -204,7 +205,7 @@ async function main() {
         assert.equal(info.handle.text, 'Explore & Build & Manage');
         // 配色：黑白灰，不是链接蓝
         assert.notEqual(info.link.color, LINK_BLUE);
-        assert.equal(info.link.weight, '500');
+        assert.equal(info.link.weight, '400');
         assert.equal(info.link.decoration, 'none');
         // 尺寸：会话行 28px、搜索框 32px / 圆角 8px
         assert.equal(info.rowHeight, 28);
@@ -407,8 +408,8 @@ async function main() {
         await m.click(point);
         await tab.waitFor(async () => (await tab.evaluate(PAGE.layout)).menu, { message: '菜单出现' });
         let state = await tab.evaluate(PAGE.layout);
-        assert.deepEqual(state.menu.labels, ['Rename', 'Share', 'Make a copy', 'Select', 'Delete']);
-        assert.deepEqual(state.menu.icons, ['edit', 'share', 'content_copy', 'checklist', 'delete']);
+        assert.deepEqual(state.menu.labels, ['Rename', 'Pin', 'Share', 'Make a copy', 'Select', 'Delete']);
+        assert.deepEqual(state.menu.icons, ['edit', 'keep', 'share', 'content_copy', 'checklist', 'delete']);
         assert.equal(state.menu.expanded, 'p0009');
         assert.equal(state.focus, 'button.aip-menu-item');
         const geometry = await tab.evaluate(() => {
@@ -438,7 +439,7 @@ async function main() {
         await tab.waitFor(async () => (await tab.evaluate(PAGE.layout)).menu, { message: '菜单第三次出现' });
         await key(tab, 'ArrowDown');
         await key(tab, 'ArrowDown');
-        assert.equal(await tab.evaluate(() => document.activeElement.querySelector('.aip-menu-text').textContent), 'Make a copy');
+        assert.equal(await tab.evaluate(() => document.activeElement.querySelector('.aip-menu-text').textContent), 'Share');
         await key(tab, 'Escape');
       } finally {
         await tab.close();
@@ -454,7 +455,7 @@ async function main() {
         await m.click(point, { button: 'right' });
         await tab.waitFor(async () => (await tab.evaluate(PAGE.layout)).menu, { message: '菜单出现' });
         const state = await tab.evaluate(PAGE.layout);
-        assert.deepEqual(state.menu.labels, ['Rename', 'Share', 'Make a copy', 'Select', 'Delete']);
+        assert.deepEqual(state.menu.labels, ['Rename', 'Pin', 'Share', 'Make a copy', 'Select', 'Delete']);
         assert.equal(state.menu.expanded, 'p0011');
         assert.equal(state.path, '/');
         await key(tab, 'Escape');
@@ -819,6 +820,498 @@ async function main() {
         await m.click(await center(tab, '.aip-selection-exit'));
         await tab.waitFor(async () => !(await selection(tab)).active, { message: '可正常退出多选' });
       } finally { await tab.close(); }
+    });
+
+    await suite.test('会话置顶（Pin / Unpin）：置顶移至顶部 Pinned 组、刷新保留并可取消归位', async () => {
+      const tab = await open();
+      let tab2 = null;
+      try {
+        await tab.evaluate(() => localStorage.removeItem('aistudio-plus:pins:v1'));
+        const m = mouse(tab);
+        const point = await rowPoint(tab, 'p0009', '.aip-row-menu');
+        await m.move(await rowPoint(tab, 'p0009'));
+        await m.click(point);
+        await tab.waitFor(async () => (await tab.evaluate(PAGE.layout)).menu, { message: '打开三点菜单' });
+        await m.click(await center(tab, '.aip-menu-item[data-action="pin"]'));
+        await tab.waitFor(async () => await tab.evaluate(() => {
+          const pinned = document.querySelector('.aip-group[data-group="pinned"]');
+          return pinned && pinned.querySelector('.aip-row[data-id="p0009"]') &&
+            document.querySelectorAll('.aip-row[data-id="p0009"]').length === 1;
+        }), { message: 'p0009 移入顶部 Pinned 组且不重复' });
+        assert.equal(await tab.evaluate(() => document.querySelector('.aip-group')?.dataset.group), 'pinned');
+        assert.equal(await tab.evaluate(() => document.querySelector('.aip-row[data-id="p0009"]').classList.contains('is-pinned')), true);
+
+        // 冷启动新标签立即从 localStorage 呈现置顶项
+        tab2 = await browser.newTab();
+        await tab2.goto(`${fixture.pageOrigin}/`);
+        await tab2.waitFor(async () => await tab2.evaluate(() => !!document.querySelector('.aip-group[data-group="pinned"] .aip-row[data-id="p0009"]')), { message: '新标签保留置顶' });
+
+        // 菜单第 2 项变为 Unpin，点击后归位原时间组
+        const m2 = mouse(tab2);
+        const p2 = await rowPoint(tab2, 'p0009', '.aip-row-menu');
+        await m2.move(await rowPoint(tab2, 'p0009'));
+        await m2.click(p2);
+        await tab2.waitFor(async () => await tab2.evaluate(() => !!document.querySelector('.aip-menu-item[data-action="unpin"]')), { message: '已置顶项显示 Unpin' });
+        await m2.click(await center(tab2, '.aip-menu-item[data-action="unpin"]'));
+        await tab2.waitFor(async () => await tab2.evaluate(() => !document.querySelector('.aip-group[data-group="pinned"]:not([hidden])')), { message: '取消置顶后 Pinned 组消失' });
+        assert.equal(await tab2.evaluate(() => !!document.querySelector('.aip-row[data-id="p0009"]:not(.is-pinned)')), true);
+      } finally {
+        await tab2?.close();
+        await tab.close();
+      }
+    });
+
+    await suite.test('后台生成防中断（路线 B）：生成中切会话自动分流工作区标签、跨标签同步并在落盘后弹出 View', async () => {
+      const tab = await open('/prompts/p0001');
+      let childTab = null;
+      try {
+        fixture.holdGenerate();
+        await tab.evaluate(() => { window.__app.rpc('GenerateContent', '["models/gemini"]', () => {}); });
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          document.title.startsWith('● ') &&
+          !document.querySelector('.aip-active-group')?.hidden &&
+          !!document.querySelector('.aip-active-row[data-prompt-id="p0001"][data-phase="streaming"]') &&
+          document.querySelector('.aip-row[data-id="p0001"]')?.hidden === true
+        ), { message: '进入 streaming 态：顶部 Running 组展示 p0001 并隐藏历史重复行' });
+
+        const beforeTargets = new Set((await browser.send('Target.getTargets')).targetInfos.map(t => t.targetId));
+        const m = mouse(tab);
+        await m.click(await rowPoint(tab, 'p0002'));
+
+        // 新标签打开 /prompts/p0002，原标签停留在 /prompts/p0001 继续生成
+        const childInfo = await tab.waitFor(async () => {
+          const { targetInfos } = await browser.send('Target.getTargets');
+          return targetInfos.find(t => t.type === 'page' && !beforeTargets.has(t.targetId) && t.url.includes('/prompts/p0002')) || null;
+        }, { message: '分流新开工作区标签页' });
+        assert.equal(await tab.evaluate(() => location.pathname), '/prompts/p0001', '原生成页未被跳转打断');
+
+        childTab = await browser.attachTab(childInfo.targetId);
+        await childTab.waitFor(async () => await childTab.evaluate(() => {
+          const histRow = document.querySelector('.aip-row[data-id="p0001"]');
+          return window.name === 'aip-workspace' &&
+            !!document.querySelector('.aip-active-row[data-prompt-id="p0001"][data-phase="streaming"]') &&
+            (!histRow || histRow.hidden === true);
+        }), { message: '工作区标签通过 BroadcastChannel 在 Running 组同步 p0001 生成中状态并去重' });
+
+        // 释放 GenerateContent → 进入 pending-save → UpdatePrompt 200 落盘
+        fixture.releaseGenerate(200);
+        await tab.waitFor(async () => await tab.evaluate(() => document.title.startsWith('◐ ')), { message: '进入 3 秒落盘守卫 pending-save' });
+        await tab.evaluate(() => { window.__app.rpc('UpdatePrompt', '[["prompts/p0001"]]', () => {}); });
+
+        await childTab.waitFor(async () => await childTab.evaluate(() =>
+          document.querySelector('.aip-active-group')?.hidden === true &&
+          document.querySelector('.aip-row[data-id="p0001"]')?.hidden === false &&
+          document.querySelector('.aip-row[data-id="p0001"]')?.dataset.gen === 'done' &&
+          !!document.querySelector('.aip-notice.is-interactive .aip-notice-action')
+        ), { message: '落盘后 Running 组收起、p0001 回流历史列表并弹出 View 按钮' });
+
+        await mouse(childTab).click(await center(childTab, '.aip-notice-action'));
+        await childTab.waitFor(async () => await childTab.evaluate(() =>
+          location.pathname === '/prompts/p0001' && !document.querySelector('.aip-row[data-id="p0001"]')?.dataset.gen
+        ), { message: '点击 View 直接在当前页查看并清除未读点' });
+      } finally {
+        fixture.releaseGenerate(500);
+        await childTab?.close();
+        await tab.close();
+      }
+    });
+
+    await suite.test('四路并发 new_chat：左栏 Running 展示短标题、零权限 SW 全向秒切（含独立新标签）、零打断并完整落盘', async () => {
+      const openedTabs = [];
+      const attachDraftAndGenerate = async (t, marker, promptText) => {
+        await t.evaluate(({ m, text }) => {
+          window.__aliveMarker = m;
+          document.title = 'Google AI Studio';
+          const turn = document.createElement('ms-chat-turn');
+          turn.className = 'user-turn';
+          const chunk = document.createElement('ms-prompt-chunk');
+          chunk.className = 'text-chunk user-prompt';
+          chunk.textContent = text;
+          turn.append(chunk);
+          document.getElementById('view').append(turn);
+          window.__genStatus = 0;
+          window.__app.rpc('GenerateContent', JSON.stringify(['models/gemini-4-neon', text]), status => {
+            window.__genStatus = status;
+          });
+        }, { m: marker, text: promptText });
+      };
+      try {
+        // Tab 1: 根页面 new_chat（先 open() 重置夹具，再挂起 GenerateContent）
+        const tab1 = await open('/prompts/new_chat?model=gemini-4-neon');
+        openedTabs.push(tab1);
+        fixture.holdGenerate();
+        await attachDraftAndGenerate(tab1, 'alive-1', '提示词 1｜有状态执行回滚与反例引导修复\n第二行详情');
+        await tab1.waitFor(async () => await tab1.evaluate(() =>
+          document.title === '● 提示词 1｜有状态执行回滚与反例引导修复'
+        ), { message: 'Tab 1 标签标题升级为首条提示词短预览' });
+
+        // Tab 2 & Tab 3: 通过点击 New chat 分流产生，形成 Tab 1 → Tab 2 → Tab 3 链
+        const spawnNewChat = async fromTab => {
+          const before = new Set((await browser.send('Target.getTargets')).targetInfos.map(t => t.targetId));
+          await mouse(fromTab).click(await center(fromTab, 'a[href="/prompts/new_chat"]'));
+          const info = await fromTab.waitFor(async () => {
+            const { targetInfos } = await browser.send('Target.getTargets');
+            return targetInfos.find(t => t.type === 'page' && !before.has(t.targetId) && t.url.includes('/prompts/new_chat')) || null;
+          }, { message: '忙碌期点击 New chat 自动分流新标签' });
+          const next = await browser.attachTab(info.targetId);
+          await next.waitFor(async () => await next.evaluate(() => !!document.querySelector('#aip-history .aip-row')), { message: '新分流标签侧栏就绪' });
+          openedTabs.push(next);
+          return next;
+        };
+
+        const tab2 = await spawnNewChat(tab1);
+        await attachDraftAndGenerate(tab2, 'alive-2', '提示词 2｜商空间不变性与零真值验证');
+        const tab3 = await spawnNewChat(tab2);
+        await attachDraftAndGenerate(tab3, 'alive-3', '提示词 3｜参数化反饱和基准生成');
+
+        // Tab 4: 模拟用户手动 Cmd+T 独立新开标签（不调 fixture.reset，且与 Tab 1-3 无任何 opener 关系！）
+        const tab4 = await browser.newTab();
+        openedTabs.push(tab4);
+        await tab4.goto(`${fixture.pageOrigin}/prompts/new_chat`);
+        await tab4.waitFor(async () => (await tab4.evaluate(PAGE.count)) >= 100, { message: '独立 Tab 4 侧栏就绪', timeout: 15000 });
+        await attachDraftAndGenerate(tab4, 'alive-4', '提示词 4｜大网 N-2 无功电压崩溃');
+
+        // 校验 4 条流全在途，且 Tab 4 的左栏 Running 组展示全部 4 条短标题
+        await tab4.waitFor(async () => await tab4.evaluate(() => {
+          const titles = Array.from(document.querySelectorAll('.aip-active-row .aip-active-title')).map(el => el.textContent);
+          return titles.length === 4 &&
+            titles.includes('提示词 1｜有状态执行回滚与反例引导修复') &&
+            titles.includes('提示词 2｜商空间不变性与零真值验证') &&
+            titles.includes('提示词 3｜参数化反饱和基准生成') &&
+            titles.includes('提示词 4｜大网 N-2 无功电压崩溃');
+        }), { message: '左栏 Running 分组完整列出 4 路并发 new_chat 短标题' });
+        assert.equal(fixture.heldGenerateCount, 4, '4 路 GenerateContent 同时在途');
+
+        const pageCountBeforeSwitch = (await browser.send('Target.getTargets')).targetInfos.filter(t => t.type === 'page').length;
+
+        // 关键验收 1：从独立新开的 Tab 4 点击 Running 里的 Tab 1（无 opener 关系，必须靠零权限 SW 切前台！）
+        await mouse(tab4).click(await center(tab4, '.aip-active-row[data-title^="提示词 1"] .aip-active-btn'));
+        await tab1.waitFor(async () => await tab1.evaluate(() => document.visibilityState === 'visible'), { message: '从独立 Tab 4 一键切回 Tab 1 前台' });
+
+        // 关键验收 2：从 Tab 1 隔代直切 Tab 3，再从 Tab 3 切到独立 Tab 4
+        await mouse(tab1).click(await center(tab1, '.aip-active-row[data-title^="提示词 3"] .aip-active-btn'));
+        await tab3.waitFor(async () => await tab3.evaluate(() => document.visibilityState === 'visible'), { message: 'Tab 1 隔代直切 Tab 3 前台' });
+
+        await mouse(tab3).click(await center(tab3, '.aip-active-row[data-title^="提示词 4"] .aip-active-btn'));
+        await tab4.waitFor(async () => await tab4.evaluate(() => document.visibilityState === 'visible'), { message: 'Tab 3 一键切到独立 Tab 4 前台' });
+
+        // 断言：全程未新建任何空白/重复标签，4 个页面零重载，4 条流仍在途
+        const pageCountAfterSwitch = (await browser.send('Target.getTargets')).targetInfos.filter(t => t.type === 'page').length;
+        assert.equal(pageCountAfterSwitch, pageCountBeforeSwitch, 'Active 切换零新建标签');
+        for (const [idx, t] of openedTabs.entries()) {
+          assert.equal(await t.evaluate(() => window.__aliveMarker), `alive-${idx + 1}`, `Tab ${idx + 1} 零重载`);
+          assert.equal(await t.evaluate(() => window.__genStatus), 0, `Tab ${idx + 1} 生成未被中断`);
+        }
+
+        // 释放全部 4 条生成流，分别校验 HTTP 200 成功并在 Tab 1 与 Tab 2 落盘 CreatePrompt
+        fixture.releaseGenerate(200);
+        for (const t of openedTabs) {
+          await t.waitFor(async () => await t.evaluate(() => window.__genStatus === 200), { message: '在途生成返回 HTTP 200' });
+        }
+        await tab1.evaluate(() => { window.__app.rpc('CreatePrompt', JSON.stringify(['提示词 1｜有状态执行回滚与反例引导修复']), () => {}); });
+        await tab2.evaluate(() => { window.__app.rpc('CreatePrompt', JSON.stringify(['提示词 2｜商空间不变性与零真值验证']), () => {}); });
+        await tab4.waitFor(async () => await tab4.evaluate(() => {
+          const hist = Array.from(document.querySelectorAll('#aip-history .aip-row-title')).map(el => el.textContent);
+          return !document.querySelector('.aip-active-row[data-title^="提示词 1"]') &&
+            !document.querySelector('.aip-active-row[data-title^="提示词 2"]') &&
+            hist.includes('提示词 1｜有状态执行回滚与反例引导修复') &&
+            hist.includes('提示词 2｜商空间不变性与零真值验证');
+        }), { message: 'Tab 1 与 Tab 2 落盘后均从 Running 移除并刷新落入历史列表' });
+
+        // 清理前显式断言全部 4 个标签零未捕获异常（绝不在 catch 里吞异常）
+        for (const t of openedTabs) t.assertNoErrors();
+      } finally {
+        fixture.releaseGenerate(500);
+        for (const t of openedTabs.reverse()) await t.close({ allowErrors: true }).catch(() => {});
+      }
+    });
+
+    await suite.test('新版 v4 用户气泡：无外层黑框、长消息无损圆角折叠与编辑态释放', async () => {
+      const tab = await open('/prompts/p0001');
+      try {
+        await tab.evaluate(() => {
+          const turn = document.createElement('ms-chat-turn');
+          turn.id = 'v4-test-turn';
+          const container = document.createElement('div');
+          container.className = 'chat-turn-container user render';
+          const prompt = document.createElement('div');
+          prompt.className = 'user-prompt-container';
+          const content = document.createElement('div');
+          content.className = 'turn-content';
+          const chunk = document.createElement('ms-prompt-chunk');
+          chunk.className = 'text-chunk user-prompt';
+          chunk.style.display = 'block';
+          chunk.style.height = '520px';
+          chunk.textContent = 'Very long user message '.repeat(40);
+          content.append(chunk);
+          prompt.append(content);
+          container.append(prompt);
+          turn.append(container);
+          document.getElementById('view').append(turn);
+        });
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          document.querySelector('#v4-test-turn .chat-turn-container.user')?.hasAttribute('data-aib-collapsed')
+        ), { message: '长消息自动折叠' });
+        const snap = await tab.evaluate(() => {
+          const box = document.querySelector('#v4-test-turn .chat-turn-container.user');
+          const chunk = box.querySelector('ms-prompt-chunk.text-chunk');
+          const btn = box.querySelector('.aib-toggle');
+          return {
+            bg: getComputedStyle(box).backgroundColor,
+            clipped: chunk.hasAttribute('data-aib-clip'),
+            btnRightGap: Math.abs(btn.getBoundingClientRect().right - box.getBoundingClientRect().right),
+            btnText: btn.textContent
+          };
+        });
+        assert.equal(snap.bg, 'rgba(0, 0, 0, 0)', '外层不再绘制黑框');
+        assert.equal(snap.clipped, true, '裁剪落在内层 text-chunk 保留圆角');
+        assert.ok(snap.btnRightGap < 2, '展开按钮贴合气泡右下角');
+        assert.ok(['显示更多', 'Show more'].includes(snap.btnText), `折叠态按钮应显示双语展开文案，实际为 ${snap.btnText}`);
+
+        // 进入编辑态释放 data-aib-ready 与折叠态
+        await tab.evaluate(() => {
+          const box = document.querySelector('#v4-test-turn .chat-turn-container.user');
+          box.classList.remove('render');
+          box.classList.add('edit');
+        });
+        await tab.waitFor(async () => await tab.evaluate(() => {
+          const box = document.querySelector('#v4-test-turn .chat-turn-container.user');
+          return !box.hasAttribute('data-aib-ready') && !box.hasAttribute('data-aib-collapsed') && box.querySelector('.aib-toggle').hidden;
+        }), { message: '编辑态释放 ready 与折叠并隐藏按钮' });
+      } finally { await tab.close(); }
+    });
+
+    await suite.test('消息快捷按钮：用户复制/撤回（含附件保留复选框与多轮截断回退）、AI 复制/Fork 及生成期防误触', async () => {
+      const tab = await open('/prompts/p0001');
+      try {
+        await browser.send('Browser.grantPermissions', {
+          origin: fixture.pageOrigin,
+          permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite']
+        });
+        await tab.evaluate(() => {
+          window.__events = { copied: [], forked: 0, edited: 0, deleted: [], composerInput: 0 };
+
+          // 底部输入框
+          const footer = document.createElement('footer');
+          const ta = document.createElement('textarea');
+          ta.setAttribute('aria-label', 'Enter a prompt');
+          ta.addEventListener('input', () => { window.__events.composerInput += 1; });
+          footer.append(ta);
+          document.body.append(footer);
+
+          // 模拟原生 CDK 菜单面板
+          let openOverlay = null;
+          const closeOverlay = () => { openOverlay?.remove(); openOverlay = null; };
+          const openMenuFor = (turn, id, isModel) => {
+            closeOverlay();
+            const pane = document.createElement('div');
+            pane.className = 'cdk-overlay-pane';
+            const panel = document.createElement('div');
+            panel.className = 'mat-mdc-menu-panel';
+            const addItem = (label, onClick) => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = 'mat-mdc-menu-item';
+              b.setAttribute('role', 'menuitem');
+              b.textContent = label;
+              b.addEventListener('click', () => { closeOverlay(); onClick(); });
+              panel.append(b);
+            };
+            addItem('delete Delete', () => { window.__events.deleted.push(id); turn.remove(); });
+            if (isModel) {
+              addItem('markdown_copy Copy as markdown', () => { window.__events.copied.push(`MD:${id}`); });
+              addItem('arrow_split Branch from here', () => { window.__events.forked += 1; });
+            }
+            pane.append(panel);
+            document.body.append(pane);
+            openOverlay = pane;
+          };
+
+          const makeTurn = ({ id, role, text, withAttach = false, withFooter = true, isThought = false, isThinking = false, isError = false }) => {
+            const turn = document.createElement('ms-chat-turn');
+            turn.id = id;
+            turn.className = role === 'user' ? 'text-chunk-host user-turn' : (isThought ? 'thought-activity-host agent-turn' : 'agent-turn');
+            const box = document.createElement('div');
+            box.className = `chat-turn-container ${role} render${isThought ? ' activity-trace-turn' : ''}`;
+            const optBtn = document.createElement('button');
+            optBtn.type = 'button';
+            optBtn.setAttribute('aria-label', 'Open options');
+            optBtn.addEventListener('click', () => openMenuFor(turn, id, role === 'model'));
+            if (role === 'user') {
+              const editBtn = document.createElement('button');
+              editBtn.type = 'button';
+              editBtn.setAttribute('aria-label', 'Edit');
+              editBtn.addEventListener('click', () => { window.__events.edited += 1; });
+              box.append(editBtn);
+            }
+            const wrap = document.createElement('div');
+            wrap.className = role === 'user' ? 'user-prompt-container' : 'model-prompt-container';
+            const content = document.createElement('div');
+            content.className = 'turn-content';
+            if (isThinking) {
+              const prog = document.createElement('ms-thinking-progress');
+              prog.textContent = 'Thinking...';
+              content.append(prog);
+            } else if (isError) {
+              const err = document.createElement('ms-error-chunk');
+              err.textContent = "Model isn't available right now.";
+              content.append(err);
+            } else {
+              const chunk = document.createElement('ms-prompt-chunk');
+              chunk.className = 'text-chunk';
+              // 复刻 AI Studio 真实嵌套结构 <ms-prompt-chunk.text-chunk><ms-text-chunk>
+              const inner = document.createElement('ms-text-chunk');
+              inner.textContent = text;
+              chunk.append(inner);
+              content.append(chunk);
+            }
+            if (withAttach) {
+              const file = document.createElement('ms-file-chunk');
+              file.textContent = 'spec.pdf';
+              content.append(file);
+            }
+            wrap.append(content);
+            box.append(optBtn, wrap);
+            if (role === 'model' && withFooter && !isThought) {
+              const tf = document.createElement('div');
+              tf.className = 'turn-footer';
+              const up = document.createElement('button');
+              up.type = 'button';
+              up.setAttribute('aria-label', 'Good response');
+              tf.append(up);
+              box.append(tf);
+            }
+            turn.append(box);
+            document.getElementById('view').append(turn);
+            return turn;
+          };
+
+          window.__makeTurn = makeTurn;
+          makeTurn({ id: 'u1', role: 'user', text: '第一轮问题原文' });
+          makeTurn({ id: 't1', role: 'model', text: '内部思考轨迹', isThought: true });
+          makeTurn({ id: 'm1', role: 'model', text: '第一轮回答', withFooter: false });
+          makeTurn({ id: 'u2', role: 'user', text: '带附件的问题', withAttach: true });
+          makeTurn({ id: 'm2', role: 'model', text: '第二轮回答', withFooter: true });
+          const thinkingTurn = makeTurn({ id: 'm-think', role: 'model', text: '', isThinking: true, withFooter: true });
+          const errorTurn = makeTurn({ id: 'm-err', role: 'model', text: '', isError: true, withFooter: false });
+          window.__cleanTransient = () => { thinkingTurn.remove(); errorTurn.remove(); };
+        });
+
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          document.querySelectorAll('.aip-user-bar').length === 2 &&
+          document.querySelectorAll('.aip-model-bar').length === 2 &&
+          !!document.querySelector('#m1 .aip-model-bar.is-standalone') &&
+          !document.querySelector('#t1 .aip-model-bar') &&
+          !document.querySelector('#m-think .aip-model-bar') &&
+          !document.querySelector('#m-err .aip-model-bar') &&
+          document.querySelector('.aip-btn-fork .aip-turn-icon')?.textContent === 'arrow_split'
+        ), { message: '已完成 AI 回复挂载按钮，Thinking/报错/CoT 轮次零误挂，且 Fork 使用原生 arrow_split 图标' });
+        await tab.evaluate(() => window.__cleanTransient());
+
+        // 1. 用户复制（验证真实浏览器剪贴板写入 + 按钮变钩）& AI 复制 / Fork
+        await mouse(tab).click(await center(tab, '#u1 .aip-btn-copy'));
+        await tab.waitFor(async () => await tab.evaluate(async () => {
+          const copiedBtn = !!document.querySelector('#u1 .aip-btn-copy.is-copied');
+          const clip = await navigator.clipboard.readText().catch(() => '');
+          return copiedBtn && clip === '第一轮问题原文';
+        }), { message: '用户复制真实写入系统剪贴板并切换完成态图标' });
+        await mouse(tab).click(await center(tab, '#m1 .aip-btn-copy'));
+        await tab.waitFor(async () => await tab.evaluate(() => window.__events.copied.includes('MD:m1')), { message: 'AI 复制驱动原生 Copy as markdown' });
+        await mouse(tab).click(await center(tab, '#m1 .aip-btn-fork'));
+        await tab.waitFor(async () => await tab.evaluate(() => window.__events.forked === 1), { message: 'AI Fork 驱动原生 Branch from here' });
+
+        // 2. 含附件轮次撤回（默认勾选「保留本轮附件」）：仅删 m2、保留 u2 附件并触发原位 Edit
+        await mouse(tab).click(await center(tab, '#u2 .aip-btn-recall'));
+        await tab.waitFor(async () => await tab.evaluate(() => {
+          const chk = document.querySelector('.aip-modal-check-input');
+          return !!chk && chk.checked === true;
+        }), { message: '含附件撤回弹窗默认勾选保留附件复选框' });
+        await mouse(tab).click(await center(tab, '.aip-modal-btn.is-danger'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          !document.getElementById('m2') && !!document.getElementById('u2') && window.__events.edited === 1
+        ), { message: '保留附件模式删除后续轮次并进入原位编辑态' });
+
+        // 3. 中间轮次 u1 撤回（截断回退）：删除 u2、m1、u1 全部 3 条，并把 u1 原文回填底部输入框
+        await mouse(tab).click(await center(tab, '#u1 .aip-btn-recall'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          !!document.querySelector('.aip-modal-card') && !document.querySelector('.aip-modal-check-input')
+        ), { message: '无附件轮次不显示附件复选框' });
+        await mouse(tab).click(await center(tab, '.aip-modal-btn.is-danger'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          document.querySelectorAll('ms-chat-turn').length === 0 &&
+          document.querySelector('textarea[aria-label="Enter a prompt"]').value === '第一轮问题原文' &&
+          window.__events.composerInput >= 1
+        ), { message: '中间轮次截断回退删除全部后续轮次并回填输入框' });
+        assert.deepStrictEqual(await tab.evaluate(() => window.__events.deleted), ['m2', 'u2', 'm1', 't1', 'u1'], '按尾到头顺序安全删除（含 CoT 思考块）');
+        tab.assertNoErrors();
+      } finally { await tab.close(); }
+    });
+
+    await suite.test('设置面板 Popup：真实弹窗实时控制全部功能开关，关闭后 DOM 与样式门控零残留，重置后完整恢复', async () => {
+      const tab = await open('/prompts/p0001');
+      let popTab = null;
+      try {
+        // 定位本扩展真实 Service Worker（跳过浏览器自带扩展同名的 background.js）
+        const popupUrl = await tab.waitFor(async () => {
+          const { targetInfos } = await browser.send('Target.getTargets');
+          for (const info of targetInfos) {
+            if (info.type !== 'service_worker' || !info.url.endsWith('/background.js')) continue;
+            try {
+              const { sessionId } = await browser.send('Target.attachToTarget', { targetId: info.targetId, flatten: true });
+              const res = await browser.send('Runtime.evaluate', { expression: 'typeof globalThis.AIPBackground === "object"', returnByValue: true }, sessionId);
+              await browser.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+              if (res?.result?.value === true) return info.url.replace(/\/[^/]+$/, '/popup.html');
+            } catch (_) {}
+          }
+          return null;
+        }, { message: '定位 AI Studio Plus 真实 Service Worker 以解析 popup.html 地址' });
+
+        popTab = await browser.newTab();
+        await popTab.goto(popupUrl);
+        await popTab.waitFor(async () => await popTab.evaluate(() =>
+          document.querySelectorAll('.aip-pop-shell input[role="switch"]').length === 8 &&
+          !document.querySelector('.aip-pop-header input[role="switch"]').disabled
+        ), { message: 'Popup 渲染总开关与 7 项独立开关并完成状态水合' });
+
+        // 0. 点击右上角语言按钮切换中英双语，Popup 与页面快捷按钮提示同步即时切换
+        const beforeLang = await popTab.evaluate(() => document.documentElement.lang);
+        await mouse(popTab).click(await center(popTab, '.aip-pop-lang'));
+        await popTab.waitFor(async () => await popTab.evaluate(prev => document.documentElement.lang !== prev, beforeLang), {
+          message: '右上角双语按钮即时切换 Popup 语言'
+        });
+
+        // 1. 用真实鼠标坐标点击「历史会话侧栏」开关 → AI Studio 标签页零刷新即时卸载 #aip-history 且门控变 0
+        await mouse(popTab).click(await center(popTab, '.aip-pop-row:first-of-type .aip-switch'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          !document.querySelector('#aip-history') &&
+          document.documentElement.getAttribute('data-aip-feat-sidebar') === '0'
+        ), { message: '关闭侧栏开关后零刷新即时卸载 DOM 并置零样式门控' });
+
+        // 2. 用真实鼠标坐标点击「总开关」中心（验证装饰滑轨不拦截点击）→ 全部样式门控变 0、preconnect 清除
+        await mouse(popTab).click(await center(popTab, '.aip-pop-header .aip-switch'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          document.documentElement.getAttribute('data-aip-master') === '0' &&
+          document.documentElement.getAttribute('data-aip-feat-perf') === '0' &&
+          document.documentElement.getAttribute('data-aip-feat-bubbles') === '0' &&
+          document.documentElement.getAttribute('data-aip-feat-turn-actions') === '0' &&
+          document.querySelectorAll('link[data-aip-preconnect]').length === 0
+        ), { message: '真实坐标点击总开关后全部特性门控清零、预连接移除' });
+
+        // 3. 在 Popup 用真实鼠标点击「恢复默认」→ 全部特性恢复，侧栏重新挂载
+        await mouse(popTab).click(await center(popTab, '.aip-pop-reset'));
+        await tab.waitFor(async () => await tab.evaluate(() =>
+          !!document.querySelector('#aip-history .aip-row') &&
+          document.documentElement.getAttribute('data-aip-feat-sidebar') === '1' &&
+          document.documentElement.getAttribute('data-aip-feat-perf') === '1' &&
+          document.querySelectorAll('link[data-aip-preconnect]').length >= 3
+        ), { message: '恢复默认后侧栏与性能预连接实时恢复' });
+
+        popTab.assertNoErrors();
+        tab.assertNoErrors();
+      } finally {
+        await popTab?.close({ allowErrors: true });
+        await tab.close({ allowErrors: true });
+      }
     });
   } finally {
     await browser?.close();
